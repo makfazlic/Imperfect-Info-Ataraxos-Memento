@@ -1,6 +1,6 @@
 # MMD Implementation following the Ataraxos paper
 
-The project is based on YGO-Bench. The `full_duel.py` file was modified to shuffle both decks before each duel.
+The project is based on YGO-Bench. The `full_duel.py` file was modified to shuffle both decks before each duel. That was the only YGO-Bench file modified.
 
 Most of the new code is in the `ataraxos/` folder.
 
