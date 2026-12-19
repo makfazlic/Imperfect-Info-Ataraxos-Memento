@@ -75,43 +75,10 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path):
                 checkpoint(end)
 
 
-def plot(output, algorithms, seeds):
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    fig, axes = plt.subplots(1, 3, figsize=(13, 4), layout="constrained")
-    labels = {
-        "chips_vs_random": "Chips vs random / hand",
-        "entropy": "Entropy (nats)",
-        "exploitability": "Exploitability (chips / hand)",
-    }
-    for algorithm, color in zip(algorithms, ["#16649a", "#bc4826"], strict=False):
-        runs = [
-            np.atleast_1d(
-                np.genfromtxt(
-                    output / algorithm / str(seed) / "evaluation.csv", delimiter=",", names=True
-                )
-            )
-            for seed in seeds
-        ]
-        for ax, (metric, title) in zip(axes, labels.items(), strict=True):
-            values = np.stack([run[metric] for run in runs])
-            games = runs[0]["games"]
-            if len(seeds) > 1:
-                ax.plot(games, values.T, color=color, alpha=0.22, linewidth=1)
-            ax.plot(games, values.mean(axis=0), color=color, label=algorithm.upper(), marker=".")
-            ax.set(title=title, xlabel="Training hands")
-            ax.grid(alpha=0.2)
-    axes[0].legend()
-    fig.suptitle(f"OpenSpiel Leduc poker · mean over {len(seeds)} seed(s)")
-    fig.savefig(output / "learning_curves.png", dpi=160)
-    plt.close(fig)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--algorithm", choices=["ppo", "mmd", "both"], default="both")
-    parser.add_argument("--seeds", nargs="+", type=int, default=[42])
+    parser.add_argument("--algorithm", choices=["ppo", "mmd"], default="ppo")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--games", type=int, default=TrainConfig.games)
     parser.add_argument("--games-per-update", type=int, default=TrainConfig.games_per_update)
     parser.add_argument("--eval-every", type=int, default=TrainConfig.eval_every)
@@ -119,17 +86,10 @@ def main():
     args = parser.parse_args()
     if min(args.games, args.games_per_update, args.eval_every) < 1:
         parser.error("Game counts and evaluation interval must be positive.")
-    if len(set(args.seeds)) != len(args.seeds) or any(not 0 <= s < 2**32 for s in args.seeds):
-        parser.error("Provide distinct unsigned 32-bit seeds.")
-    algorithms = ["ppo", "mmd"] if args.algorithm == "both" else [args.algorithm]
     config = TrainConfig(args.games, args.games_per_update, args.eval_every)
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    args.output_dir.mkdir(parents=True, exist_ok=False)
-    for seed in args.seeds:
-        for algorithm in algorithms:
-            train(config, algorithm, seed, args.output_dir)
-    plot(args.output_dir, algorithms, args.seeds)
+    train(config, args.algorithm, args.seed, args.output_dir)
 
 
 if __name__ == "__main__":
