@@ -1,0 +1,34 @@
+"""Two-seat self-play with a frozen behavior policy."""
+
+import random
+
+import pyspiel
+import torch
+
+from .buffer import RolloutBuffer, Transition
+from .encoder import encode
+from .model import ActorCritic
+
+GAME = pyspiel.load_game("leduc_poker")
+
+
+@torch.no_grad()
+def play_hand(model: ActorCritic, buffer: RolloutBuffer, seed: int, hand: int):
+    chance = random.Random(f"{seed}:deal:{hand}")
+    actions = random.Random(f"{seed}:actions:{hand}")
+    state = GAME.new_initial_state()
+    histories = [[], []]
+    while not state.is_terminal():
+        if state.is_chance_node():
+            cards, weights = zip(*state.chance_outcomes(), strict=True)
+            state.apply_action(chance.choices(cards, weights)[0])
+            continue
+
+        encoded = encode(state)
+        logits, value = model(encoded)
+        index = actions.choices(range(len(logits)), logits.softmax(0).tolist())[0]
+        histories[state.current_player()].append(Transition(encoded, index, logits, value.item()))
+        state.apply_action(encoded["legal"][index].item())
+
+    for decisions, payoff in zip(histories, state.returns(), strict=True):
+        buffer.add_player(decisions, payoff)
