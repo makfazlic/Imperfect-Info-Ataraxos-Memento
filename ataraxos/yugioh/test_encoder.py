@@ -5,8 +5,8 @@ from dataclasses import asdict
 
 import torch
 
-from ataraxos.agent import AtaraxosAgent
-from ataraxos.encoder import (
+from ataraxos.yugioh.agent import AtaraxosAgent
+from ataraxos.yugioh.encoder import (
     build_card_vocab,
     encode_state,
     encode_actions,

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import torch
 
-from ataraxos.agent import AtaraxosAgent
-from ataraxos.encoder import build_card_vocab
-from ataraxos.model import ActorCritic
+from ataraxos.yugioh.agent import AtaraxosAgent
+from ataraxos.yugioh.encoder import build_card_vocab
+from ataraxos.yugioh.model import ActorCritic
 from ygobench.engine.full_duel import run_duel
 
 
