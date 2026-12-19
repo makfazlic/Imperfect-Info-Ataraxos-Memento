@@ -16,7 +16,7 @@ GLOBAL_DIM = 2 * 6 + len(PHASES) + 3
 
 def build_card_vocab(deck_dir=None):
     if deck_dir is None:
-        deck_dir = Path(__file__).resolve().parents[1] / "resources/decks"
+        deck_dir = Path(__file__).resolve().parents[2] / "resources/decks"
     codes = {int(line.strip()) for path in Path(deck_dir).glob("*.ydk")
              for line in path.read_text().splitlines() if line.strip().isdigit()}
     codes.discard(0)

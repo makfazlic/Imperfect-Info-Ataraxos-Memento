@@ -4,21 +4,23 @@ The project is based on YGO-Bench. The `full_duel.py` file was modified to shuff
 
 Most of the new code is in the `ataraxos/` folder.
 
+From the repository root, run `uv run ygo-bench setup` once to build the duel engine and prepare its data.
+
 Run PPO:
 ```bash
-uv run python -m ataraxos.train
+uv run python -m ataraxos.yugioh.train
 ```
 
 Run MMD-inspired PPO:
 ```bash
-uv run python -m ataraxos.train_model --algorithm mmd
+uv run python -m ataraxos.yugioh.train_model --algorithm mmd
 ```
 
 Both can run independently or in parallel.
 
 Run the benchmark after training:
 ```bash
-uv run python -m ataraxos.benchmark --plot
+uv run python -m ataraxos.yugioh.benchmark --ppo runs/ppo_baseline --mmd runs/mmd_baseline --plot
 ```
 
 The benchmark evaluates saved checkpoints, and `analyze.py` handles the results and plots.
