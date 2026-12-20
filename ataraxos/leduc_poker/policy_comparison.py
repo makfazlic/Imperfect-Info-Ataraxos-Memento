@@ -73,6 +73,11 @@ def compare(root, seeds, window, output):
     states = information_sets()
     keys = list(states)
     counts = np.array([len(s["legal"]) for s in states.values()])
+    legal = np.zeros((len(states), len(ACTIONS)), dtype=bool)
+    for j, state in enumerate(states.values()):
+        legal[j, state["legal"].tolist()] = True
+    menus = [(label, actions, np.all(legal == mask, axis=1))
+             for label, actions, mask in MENUS]
     model = ActorCritic(GAME).eval()
     reference = None
     rows = []
@@ -96,6 +101,9 @@ def compare(root, seeds, window, output):
             for name, folder in folders.items():
                 policies[name], p = policy(model, folder / f"model_{g}.pt", states)
                 history[name].append(p)
+                for context, actions, mask in menus:
+                    for action, label in actions:
+                        row[f"{name}_{context}_{label}_pct"] = 100 * p[mask, action].mean()
                 score = scores[name][g]
                 row[f"{name}_reward"] = float(score["chips_vs_random"])
                 row[f"{name}_exploitability"] = float(score["exploitability"])
@@ -142,52 +150,87 @@ def compare(root, seeds, window, output):
                 column.var(ddof=1) if available and len(seeds) > 1 else None
             )
     save(output / "summary.csv", summary)
+    stages = []
+    for i, stage in enumerate(("early", "middle", "late")):
+        # Equal thirds of the hand budget, excluding the untrained policy.
+        part = [r for r in summary if i * games[-1] < 3 * r["games"] <= (i + 1) * games[-1]]
+        for metric in ("reward", "exploitability", "entropy_pct", "action_variance"):
+            valid = [r for r in part if r[f"ppo_{metric}"] is not None
+                     and r[f"mmd_{metric}"] is not None]
+            if valid:
+                ppo, mmd = (np.mean([r[f"{name}_{metric}"] for r in valid]) for name in NAMES)
+                stages.append(dict(stage=stage, metric=metric, checkpoints=len(valid),
+                                   ppo=ppo, mmd=mmd, mmd_minus_ppo=mmd - ppo))
+    save(output / "stages.csv", stages)
     return summary, width
+
+
+# Each distribution uses identical legal choices and sums to 100%.
+MENUS = [
+    ("opening_bet", [(1, "check"), (2, "bet")], [False, True, True]),
+    ("facing_bet", [(0, "fold"), (1, "call"), (2, "raise")], [True, True, True]),
+    ("raise_cap", [(0, "fold"), (1, "call")], [True, True, False]),
+]
+COLORS = ("#195a9b", "#bc490e")
+
+
+def figure(title, unit, note):
+    fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
+    ax.set_title(title, loc="left", weight="bold", fontsize=15, pad=28)
+    ax.text(0, 1.025, note, transform=ax.transAxes, color="#455567", fontsize=10)
+    ax.set_ylabel(unit)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", alpha=.2)
+    ax.spines[:].set_visible(False)
+    ax.tick_params(length=0, pad=6)
+    return fig, ax
+
+
+def finish(fig, ax, path):
+    ax.legend(frameon=False, ncol=2, loc="lower right", bbox_to_anchor=(1, 1.06))
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
 
 
 def plot(rows, width, output):
     games = [r["games"] for r in rows]
-    for filename, panels in {
-        "performance": [
-            ("reward", "Expected reward vs random", "Chips / hand"),
-            ("exploitability", "Exploitability · lower is better", "Chips / hand"),
-            ("mmd_vs_ppo", "Head-to-head · positive favors MMD", "MMD chips / hand"),
-        ],
-        "behaviour": [
-            ("entropy_pct", "Normalized entropy · 100% means uniform", "Percent"),
-            ("action_variance", f"Action probability variance · trailing {width} checkpoints",
-             "Probability squared"),
-            ("agreement_pct", "Same most likely action in the same situation", "Percent of states"),
-        ],
-    }.items():
-        fig, axes = plt.subplots(3, 1, figsize=(11, 9), sharex=True, layout="constrained")
-        count = rows[0]["seeds"]
-        note = "One paired seed" if count == 1 else f"{count} paired seeds · mean ± 1 SD across seeds"
-        fig.suptitle(f"Leduc poker   /   {filename.capitalize()}     ·     {note}", weight="bold")
-        for ax, (metric, title, unit) in zip(axes, panels, strict=True):
-            paired = metric in ("mmd_vs_ppo", "agreement_pct")
-            if metric == "mmd_vs_ppo":
-                ax.axhline(0, color="#8692a2", lw=1)
-            for name, color, style in [("ppo", "#195a9b", "-"), ("mmd", "#b74612", "--")]:
-                key = metric if paired else f"{name}_{metric}"
-                if paired:
-                    color = "#08766c"
-                y = np.array([r[key] for r in rows], dtype=float)
-                ax.plot(games, y, style, color=color, label=name.upper(), marker=".", ms=3)
-                if count > 1:
-                    sd = np.sqrt(np.array([r[key + "_seed_variance"] for r in rows], dtype=float))
-                    ax.fill_between(games, y - sd, y + sd, color=color, alpha=.13)
-                if paired:
-                    break
-            ax.set_title(title, loc="left", weight="bold")
-            ax.set_ylabel(unit)
-            ax.grid(axis="y", alpha=.2)
-            ax.spines[:].set_visible(False)
-            ax.xaxis.set_major_formatter("{x:,.0f}")
-        axes[0].legend(frameon=False, ncol=2)
-        axes[-1].set_xlabel("Training hands")
-        fig.savefig(output / f"{filename}.png", dpi=180)
-        plt.close(fig)
+    n = rows[0]["seeds"]
+    note = "One paired seed" if n == 1 else f"{n} paired seeds · shading shows ±1 SD across seeds"
+    for metric, title, unit in [
+        ("reward", "Reward against uniform random play", "Chips per hand"),
+        ("exploitability", "Exploitability · lower is better", "Chips per hand"),
+        ("entropy_pct", "Normalized entropy", "Percent of maximum"),
+        ("action_variance", f"Action variance · {width} checkpoints", "Probability squared"),
+    ]:
+        fig, ax = figure(title, unit, note)
+        for name, color in zip(NAMES, COLORS, strict=True):
+            key = f"{name}_{metric}"
+            y = np.array([r[key] for r in rows], dtype=float)
+            if n > 1:
+                sd = np.sqrt(np.array([r[key + "_seed_variance"] for r in rows], dtype=float))
+                ax.fill_between(games, y - sd, y + sd, color=color, alpha=.12)
+            # If only one full variance window exists, show a single point.
+            marker = "o" if np.isfinite(y).sum() == 1 else None
+            ax.plot(games, y, color=color, label=name.upper(), lw=2, marker=marker)
+        ax.set_xlabel("Training hands")
+        ax.xaxis.set_major_formatter("{x:,.0f}")
+        finish(fig, ax, output / f"{metric}.png")
+
+    # Keep the three choice sets separate to avoid merging checks with calls.
+    last = rows[-1]
+    fig, ax = figure("Final action probabilities", "Mean probability (%)",
+                     f"{games[-1]:,} hands · {n} seed(s) · equal weight per information set")
+    x = np.array([0, 1, 2.6, 3.6, 4.6, 6.2, 7.2])
+    keys = [(context, label) for context, actions, _ in MENUS for _, label in actions]
+    for name, color, offset in zip(NAMES, COLORS, (-.2, .2), strict=True):
+        values = [last[f"{name}_{context}_{label}_pct"] for context, label in keys]
+        bars = ax.bar(x + offset, values, .38, color=color, label=name.upper())
+        ax.bar_label(bars, fmt="%.1f", padding=3, fontsize=8)
+    ax.set_xticks(x, [label.title() for _, label in keys])
+    ax.set_ylim(0, 112)
+    for center, title in [(0.5, "No bet"), (3.6, "Facing a bet"), (6.7, "Raise cap reached")]:
+        ax.text(center, -.13, title, transform=ax.get_xaxis_transform(), ha="center", weight="bold")
+    finish(fig, ax, output / "actions.png")
 
 
 def main():
