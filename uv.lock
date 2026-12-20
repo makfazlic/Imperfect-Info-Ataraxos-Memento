@@ -2336,6 +2336,9 @@ dev = [
 leduc = [
     { name = "open-spiel" },
 ]
+liars-dice = [
+    { name = "open-spiel" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2345,6 +2348,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "open-spiel", marker = "extra == 'leduc'", specifier = "==2.0.2" },
+    { name = "open-spiel", marker = "extra == 'liars-dice'", specifier = "==2.0.2" },
     { name = "openai", specifier = ">=2.0.0" },
     { name = "pydantic", specifier = ">=2.8.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
@@ -2355,4 +2359,4 @@ requires-dist = [
     { name = "torch", specifier = "==2.9.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
 ]
-provides-extras = ["leduc", "dev"]
+provides-extras = ["leduc", "liars-dice", "dev"]

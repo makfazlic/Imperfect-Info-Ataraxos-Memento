@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 leduc = ["open-spiel==2.0.2"]
+liars-dice = ["open-spiel==2.0.2"]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.5.0",
