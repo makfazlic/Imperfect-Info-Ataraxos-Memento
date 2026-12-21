@@ -1,5 +1,3 @@
-"""Only the acting player's information and legal actions enter the network."""
-
 import pyspiel
 import torch
 
