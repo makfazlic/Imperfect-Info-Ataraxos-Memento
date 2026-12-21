@@ -7,19 +7,9 @@ from .buffer import RolloutBuffer, Transition
 from .encoder import encode
 from .model import ActorCritic
 
+# LOAD GAME
 GAME = pyspiel.load_game("liars_dice")
 ACTIONS = tuple(f"bid_{n}_{f}" for n in (1, 2) for f in range(1, 7)) + ("liar",)
-
-
-def decision_groups(legal):
-    one = (slice(0, 6), "One")
-    two = (slice(6, 12), "Two")
-    liar = (slice(12, 13), "Liar")
-    return [
-        ("Opening", ~legal[:, 12], [one, two]),
-        ("Facing one", legal[:, 12] & legal[:, 6], [one, two, liar]),
-        ("Facing two", ~legal[:, 6] & legal[:, 11], [two, liar]),
-    ]
 
 
 @torch.no_grad()

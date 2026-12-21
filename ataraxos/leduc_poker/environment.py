@@ -7,6 +7,7 @@ from .buffer import RolloutBuffer, Transition
 from .encoder import encode
 from .model import ActorCritic
 
+# LOAD GAME
 GAME = pyspiel.load_game("leduc_poker")
 
 

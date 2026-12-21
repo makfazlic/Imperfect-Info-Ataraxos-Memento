@@ -7,17 +7,12 @@ from .buffer import RolloutBuffer, Transition
 from .encoder import encode
 from .model import ActorCritic
 
+
+# LOAD GAME
 PARAMETERS = dict(players=2, num_cards=4, imp_info=True, points_order="random",
                   returns_type="win_loss")
 GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
 ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))
-
-
-def decision_groups(legal):
-    bids = [(slice(i, i + 1), str(i + 1)) for i in range(len(ACTIONS))]
-    remaining = legal.sum(axis=1)
-    return [(f"Round {i + 1}", remaining == len(ACTIONS) - i, bids)
-            for i in range(len(ACTIONS) - 1)]
 
 
 @torch.no_grad()
