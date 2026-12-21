@@ -10,7 +10,6 @@ from .ppo import PPOConfig, PPOTrainer, policy_terms, normalized_advantages
 
 @dataclass(frozen=True)
 class MMDConfig(PPOConfig):
-    # The magnet replaces the baseline's entropy bonus, not adds to it.
     entropy_coef: float = 0.0
     magnet_coef: float = 0.01
     behavior_kl_coef: float = 0.1
@@ -26,11 +25,6 @@ class MMDConfig(PPOConfig):
 
 def magnetic_policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
                           action: int, advantage: float, clip_range: float):
-    """Return PPO surrogate, entropy, behavior KL, uniform magnet KL, clip flag.
-
-    All entries of logits correspond to available actions. The behavior policy
-    is detached by policy_terms. The magnet is fixed for this decision.
-    """
     policy, entropy, behavior_kl, clipped = policy_terms(
         logits, old_logits, action, advantage, clip_range)
     magnet_kl = log(logits.numel()) - entropy
@@ -38,7 +32,6 @@ def magnetic_policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
 
 
 class MMDTrainer(PPOTrainer):
-    """Same rollout and optimizer mechanics as PPO with magnetic loss terms."""
     def __init__(self, model: nn.Module, config: MMDConfig | None = None,
                  *, seed: int = 42):
         if config is not None and not isinstance(config, MMDConfig):
@@ -46,12 +39,6 @@ class MMDTrainer(PPOTrainer):
         super().__init__(model, config if config is not None else MMDConfig(), seed=seed)
 
     def update(self, buffer: RolloutBuffer) -> dict:
-        """Optimize one fresh rollout with magnetic regularization. Caller must clear it after success.
-
-        Accumulate one decision's gradient at a time: no padded action menus,
-        no retained minibatch graphs. Optimizer steps once per minibatch.
-        Policy/entropy means use only non-forced decisions; critic uses all.
-        """
         rows = buffer.transitions
         if not rows:
             raise ValueError('Cannot update PPO with an empty rollout')
@@ -59,8 +46,6 @@ class MMDTrainer(PPOTrainer):
         advantages = normalized_advantages(rows, cfg.normalize_advantages)
         if not all(isfinite(r.return_) for r in rows):
             raise ValueError('Non-finite value targets')
-        # Current model has no dropout or batch norm. Keep eval mode, as in
-        # rollout collection, to ensure identical behavior (autograd is on).
         self.model.eval()
         if cfg.verify_rollout:
             self._check_behavior(rows)
