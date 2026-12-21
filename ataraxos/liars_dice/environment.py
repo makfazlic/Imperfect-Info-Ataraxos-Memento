@@ -1,5 +1,3 @@
-"""Two-seat self-play with a frozen behavior policy."""
-
 import random
 
 import pyspiel
@@ -10,12 +8,10 @@ from .encoder import encode
 from .model import ActorCritic
 
 GAME = pyspiel.load_game("liars_dice")
-# OpenSpiel's default reset-face order: quantity first, then face, then Liar.
 ACTIONS = tuple(f"bid_{n}_{f}" for n in (1, 2) for f in range(1, 7)) + ("liar",)
 
 
 def decision_groups(legal):
-    """Masks and bid categories for the default one-die-per-player game."""
     one = (slice(0, 6), "One")
     two = (slice(6, 12), "Two")
     liar = (slice(12, 13), "Liar")

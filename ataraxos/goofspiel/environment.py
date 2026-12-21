@@ -1,5 +1,3 @@
-"""Two-seat self-play with a frozen behavior policy."""
-
 import random
 
 import pyspiel
@@ -11,13 +9,11 @@ from .model import ActorCritic
 
 PARAMETERS = dict(players=2, num_cards=4, imp_info=True, points_order="random",
                   returns_type="win_loss")
-# OpenSpiel buffers both bids privately before resolving the simultaneous move.
 GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
 ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))
 
 
 def decision_groups(legal):
-    """Group by remaining hand size. OpenSpiel plays the forced last bid."""
     bids = [(slice(i, i + 1), str(i + 1)) for i in range(len(ACTIONS))]
     remaining = legal.sum(axis=1)
     return [(f"Round {i + 1}", remaining == len(ACTIONS) - i, bids)

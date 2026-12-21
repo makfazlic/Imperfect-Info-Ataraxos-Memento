@@ -1,5 +1,3 @@
-"""Two-seat self-play with a frozen behavior policy."""
-
 import random
 
 import pyspiel

@@ -1,5 +1,3 @@
-"""Undiscounted terminal returns and per-player generalized advantages."""
-
 from dataclasses import dataclass, field
 
 import torch
