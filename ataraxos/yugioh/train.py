@@ -1,4 +1,4 @@
-"""Train the PPO baseline with fresh full-duel self-play rollouts."""
+"""Train PPO or magnetic PPO with fresh full-duel self-play rollouts."""
 import argparse
 import json
 import random
@@ -16,14 +16,23 @@ from .model import ActorCritic
 from .ppo import PPOTrainer
 
 
-def save_checkpoint(path, model, trainer, vocab, config, update, attempts):
+def serialized_config(config, algorithm):
+    """Keep the PPO schema intact; MMD records its effective optimizer settings."""
+    data = asdict(config)
+    if algorithm == 'mmd':
+        data['algorithm'] = algorithm
+        data['magnet'] = 'uniform_legal'
+    return data
+
+
+def save_checkpoint(path, model, trainer, vocab, config, update, attempts, *, algorithm='ppo'):
     """Save a completed update atomically; preserve the exact vocabulary."""
     tmp = path.with_suffix('.tmp')
     torch.save({
-        'algorithm': 'ppo',
+        'algorithm': algorithm,
         'update': update,
         'attempts': attempts,
-        'config': asdict(config),
+        'config': serialized_config(config, algorithm),
         'vocab': vocab,
         'model_state_dict': model.state_dict(),
         'optimizer_state_dict': trainer.optimizer.state_dict(),
@@ -38,7 +47,9 @@ def save_checkpoint(path, model, trainer, vocab, config, update, attempts):
 class TrainingDashboard:
     """Rich live view in a terminal; plain text when redirected or Rich is absent."""
 
-    def __init__(self, config, deck, parameters, output):
+    def __init__(self, config, deck, parameters, output, *, algorithm="ppo"):
+        self.algorithm = algorithm
+        self.algorithm_label = algorithm.upper()
         self.config = config
         self.deck = deck.name
         self.parameters = parameters
@@ -68,7 +79,7 @@ class TrainingDashboard:
         if self.live:
             self.live.start(refresh=True)
         else:
-            print(f"PPO | device={self.config.device} | deck={self.deck} | "
+            print(f"{self.algorithm_label} | device={self.config.device} | deck={self.deck} | "
                   f"parameters={self.parameters:,} | seed={self.config.seed} | "
                   f"target={self.config.updates * self.config.duels_per_update:,} games",
                   flush=True)
@@ -133,7 +144,7 @@ class TrainingDashboard:
                   f"accepted={accepted} | {outcome}", flush=True)
 
     def optimize(self):
-        self._set(phase="Optimizing PPO", phase_start=time.perf_counter())
+        self._set(phase=f"Optimizing {self.algorithm_label}", phase_start=time.perf_counter())
 
     def checkpoint(self, name):
         self._set(checkpoint=name)
@@ -150,7 +161,11 @@ class TrainingDashboard:
                   history=(s["history"] + (dict(row),))[-20:],
                   seed=None)
         if not self.live:
-            print(f"  PPO: policy={row['policy_loss']:+.5f} "
+            magnetic = (f"\n  Magnet KL={row['magnet_kl']:.6g} | "
+                        f"Behavior KL (during update)={row['behavior_kl_during_update']:.6g} | "
+                        f"alpha={row['magnet_coef']:g} beta={row['behavior_kl_coef']:g}"
+                        if self.algorithm == 'mmd' else "")
+            print(f"  {self.algorithm_label}: policy={row['policy_loss']:+.5f} "
                   f"value={row['value_loss']:.5f} KL={row['kl_new_old']:.6g} "
                   f"entropy={row['entropy']:.4f} clip={row['clip_fraction']:.1%} "
                   f"grad={row['grad_norm']:.4f} loss={row['loss']:+.5f}\n"
@@ -161,7 +176,7 @@ class TrainingDashboard:
                   f"optimizer steps={self.state['steps']:,} | "
                   f"rollout={row['rollout_seconds']:.1f}s "
                   f"optimize={row['optimization_seconds']:.1f}s | "
-                  f"checkpoint={s['checkpoint']}", flush=True)
+                  f"checkpoint={s['checkpoint']}{magnetic}", flush=True)
 
     @staticmethod
     def _clock(seconds):
@@ -254,7 +269,7 @@ class TrainingDashboard:
 
         table = Table(box=box.SIMPLE_HEAD, expand=True, pad_edge=False,
                       show_edge=False, padding=(0, 1))
-        table.add_column("PPO metric", style="dim", ratio=2)
+        table.add_column(f"{self.algorithm_label} metric", style="dim", ratio=2)
         table.add_column("Latest", justify="right", ratio=1)
         table.add_column("Mean (last 10)", justify="right", ratio=1)
         table.add_column("Recent trend", ratio=2)
@@ -262,11 +277,16 @@ class TrainingDashboard:
             ("Policy loss", "policy_loss", "+.5f"),
             ("Value loss", "value_loss", ".5f"),
             ("Total loss", "loss", "+.5f"),
-            ("KL (new || old)", "kl_new_old", ".3g"),
+            ("KL (new || old, final)", "kl_new_old", ".3g"),
             ("Entropy (nats)", "entropy", ".4f"),
             ("Clip fraction", "clip_fraction", ".1%"),
             ("Grad norm (pre-clip)", "grad_norm", ".4f"),
         )
+        if self.algorithm == 'mmd':
+            metrics += (
+                ("Magnet KL (during update)", "magnet_kl", ".4g"),
+                ("Behavior KL (during update)", "behavior_kl_during_update", ".4g"),
+            )
         for label, key, fmt in metrics:
             series = [r[key] for r in s["history"] if key in r]
             tail = series[-10:]
@@ -286,7 +306,13 @@ class TrainingDashboard:
         settings = Text(f"LR {cfg.ppo.learning_rate:g}  ·  epochs {cfg.ppo.epochs}  ·  "
                         f"batch {cfg.ppo.minibatch_size}  ·  γ {cfg.gamma:g}  ·  "
                         f"GAE λ {cfg.gae_lambda:g}  ·  TD λ {cfg.td_lambda:g}", style="dim")
-        if self.console.height < 25 or self.console.width < 78:
+        magnetic_settings = None
+        if self.algorithm == 'mmd':
+            magnetic_settings = Text(
+                f"Uniform magnet · α {cfg.ppo.magnet_coef:g} · β {cfg.ppo.behavior_kl_coef:g} · entropy bonus off",
+                style="dim")
+        min_height = 30 if self.algorithm == 'mmd' else 25
+        if self.console.height < min_height or self.console.width < 78:
             compact = [
                 header, phase_line, progress, timing,
                 Text(f"Attempts {s['attempts']:,} · rejected {rejected:,} · illegal {s['illegal']:,}"),
@@ -302,14 +328,21 @@ class TrainingDashboard:
                          f"Clip {latest['clip_fraction']:.1%} · Grad {latest['grad_norm']:.4f}"),
                     Text(throughput),
                 ])
+            if magnetic_settings is not None:
+                compact.append(magnetic_settings)
+                if latest:
+                    compact.append(Text(f"Magnet KL {latest['magnet_kl']:.4g} · "
+                                        f"Behavior KL (during update) {latest['behavior_kl_during_update']:.4g}"))
             if rejects:
                 compact.append(Text(f"Rejections: {rejects}", style="yellow"))
             compact.append(footer)
-            return Panel(Group(*compact), title="[bold cyan] ATARAXOS / PPO [/]",
+            return Panel(Group(*compact), title=f"[bold cyan] ATARAXOS / {self.algorithm_label} [/]",
                          border_style="cyan")
         parts = [header, phase_line, progress, timing, stats, table, Text(throughput)]
         # Keep the main statistics visible on short terminals.
-        if self.console.height >= 37:
+        if magnetic_settings is not None:
+            parts.append(magnetic_settings)
+        if self.console.height >= (40 if self.algorithm == 'mmd' else 37):
             games = Table(box=box.SIMPLE_HEAD, expand=True, pad_edge=False, padding=(0, 1))
             for label in ("Recent duel", "Seed", "Decisions", "Outcome", "Termination"):
                 games.add_column(label)
@@ -324,14 +357,30 @@ class TrainingDashboard:
         if rejects:
             parts.append(Text(f"Rejections: {rejects}", style="yellow"))
         parts.append(footer)
-        return Panel(Group(*parts), title="[bold cyan] ATARAXOS / PPO SELF-PLAY [/]",
+        return Panel(Group(*parts), title=f"[bold cyan] ATARAXOS / {self.algorithm_label} SELF-PLAY [/]",
                      border_style="cyan" if not finished else
                      "green" if s["phase"] == "Complete" else "yellow")
 
 
 
-def train(config: TrainConfig):
+def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl_coef=None):
     from ygobench.engine.full_duel import run_duel
+
+    if algorithm == 'mmd':
+        from .mmd import MMDConfig, MMDTrainer
+        # Match PPO's entropy coefficient by default, without double-counting entropy.
+        alpha = config.ppo.entropy_coef if magnet_coef is None else magnet_coef
+        beta = MMDConfig().behavior_kl_coef if behavior_kl_coef is None else behavior_kl_coef
+        settings = asdict(config.ppo)
+        settings.update(entropy_coef=0.0, magnet_coef=alpha, behavior_kl_coef=beta)
+        config = replace(config, ppo=MMDConfig(**settings))
+        trainer_class = MMDTrainer
+    elif algorithm == 'ppo':
+        if magnet_coef is not None or behavior_kl_coef is not None:
+            raise ValueError('Magnetic coefficients require --algorithm mmd')
+        trainer_class = PPOTrainer
+    else:
+        raise ValueError(f'Unknown algorithm: {algorithm}')
 
     deck = Path(config.deck)
     if not deck.is_file():
@@ -343,7 +392,7 @@ def train(config: TrainConfig):
     torch.set_num_threads(config.torch_threads)
     vocab = build_card_vocab()
     model = ActorCritic(len(vocab) + 3).to(config.device)
-    trainer = PPOTrainer(model, config.ppo, seed=config.seed)
+    trainer = trainer_class(model, config.ppo, seed=config.seed)
     buffer = RolloutBuffer(gamma=config.gamma, gae_lambda=config.gae_lambda,
                            td_lambda=config.td_lambda)
 
@@ -352,11 +401,12 @@ def train(config: TrainConfig):
     output.mkdir(parents=True, exist_ok=False)
     (output / 'checkpoints').mkdir()
     (output / 'duels').mkdir()
-    (output / 'config.json').write_text(json.dumps(asdict(config), indent=2) + '\n')
+    (output / 'config.json').write_text(json.dumps(serialized_config(config, algorithm), indent=2) + '\n')
     attempts = total_transitions = total_policy = total_accepted = 0
     save_checkpoint(output / 'checkpoints/initial.pt', model, trainer, vocab,
-                    config, 0, attempts)
-    with TrainingDashboard(config, deck, sum(p.numel() for p in model.parameters()), output) as dashboard:
+                    config, 0, attempts, algorithm=algorithm)
+    with TrainingDashboard(config, deck, sum(p.numel() for p in model.parameters()), output,
+                           algorithm=algorithm) as dashboard:
         for update in range(1, config.updates + 1):
             buffer.clear()
             model.eval()
@@ -419,10 +469,12 @@ def train(config: TrainConfig):
                 'total_policy_decisions': total_policy, 'rollout_seconds': rollout_seconds,
                 'optimization_seconds': optimization_seconds, **metrics,
             }
+            if algorithm == 'mmd':
+                row['algorithm'] = algorithm
             # Checkpoint before recording completion at scheduled boundaries.
             if update % config.checkpoint_every == 0 or update == config.updates:
                 save_checkpoint(output / 'checkpoints' / f'update_{update:04d}.pt',
-                                model, trainer, vocab, config, update, attempts)
+                                model, trainer, vocab, config, update, attempts, algorithm=algorithm)
                 dashboard.checkpoint(f'update_{update:04d}.pt')
             with (output / 'metrics.jsonl').open('a') as file:
                 file.write(json.dumps(row, allow_nan=False) + '\n')
@@ -436,6 +488,9 @@ def train(config: TrainConfig):
 def main():
     defaults = TrainConfig()
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--algorithm', choices=('ppo', 'mmd'), default='ppo')
+    parser.add_argument('--magnet-coef', type=float, help='MMD alpha (default: PPO entropy coefficient)')
+    parser.add_argument('--behavior-kl-coef', type=float, help='MMD beta (default: 0.1)')
     parser.add_argument('--updates', type=int, default=defaults.updates)
     parser.add_argument('--duels-per-update', type=int, default=defaults.duels_per_update)
     parser.add_argument('--max-attempts-per-update', type=int)
@@ -445,16 +500,21 @@ def main():
     parser.add_argument('--seed', type=int, default=defaults.seed)
     parser.add_argument('--deck', default=defaults.deck)
     parser.add_argument('--device', choices=('cpu', 'mps'), default=defaults.device)
-    parser.add_argument('--output-dir', default=defaults.output_dir)
+    parser.add_argument('--output-dir', help='Default: runs/ppo_baseline or runs/mmd_baseline')
     args = parser.parse_args()
+    if args.algorithm == 'ppo' and (args.magnet_coef is not None or args.behavior_kl_coef is not None):
+        parser.error('Magnetic coefficients require --algorithm mmd')
+    output_dir = (args.output_dir if args.output_dir is not None else
+                  defaults.output_dir if args.algorithm == 'ppo' else 'runs/mmd_baseline')
     attempt_limit = (args.max_attempts_per_update if args.max_attempts_per_update is not None
                      else max(defaults.max_attempts_per_update, args.duels_per_update * 4))
     config = replace(defaults, updates=args.updates, duels_per_update=args.duels_per_update,
                      max_attempts_per_update=attempt_limit, max_decisions=args.max_decisions,
                      checkpoint_every=args.checkpoint_every, seed=args.seed, deck=args.deck,
-                     device=args.device, output_dir=args.output_dir,
+                     device=args.device, output_dir=output_dir,
                      ppo=replace(defaults.ppo, epochs=args.epochs))
-    train(config)
+    train(config, algorithm=args.algorithm, magnet_coef=args.magnet_coef,
+          behavior_kl_coef=args.behavior_kl_coef)
 
 
 if __name__ == '__main__':
