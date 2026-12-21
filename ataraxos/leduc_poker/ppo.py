@@ -79,7 +79,6 @@ class PPOTrainer:
 
     @torch.no_grad()
     def _check_behavior(self, rows):
-        # Catch stale/mixed-policy rollouts before changing any parameters.
         for row in rows:
             logits, value = self._forward(row)
             old = row.old_logits.to(logits.device).log_softmax(-1)
