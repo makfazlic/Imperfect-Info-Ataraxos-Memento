@@ -1,8 +1,3 @@
-"""Clipped PPO baseline for variable-sized legal action menus.
-
-One rollout is collected with a frozen model, updated here, then cleared by
- the trainer. No MMD terms yet; the old distribution is retained for exact KL.
-"""
 from dataclasses import dataclass
 from math import isfinite
 
@@ -37,7 +32,6 @@ class PPOConfig:
 
 def policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
                  action: int, advantage: float, clip_range: float):
-    """One decision: clipped policy loss, entropy, exact KL(new || old), clip flag."""
     logp = logits.log_softmax(dim=-1)
     old_logp = old_logits.detach().to(logits.device).log_softmax(dim=-1)
     log_ratio = logp[action] - old_logp[action]
@@ -52,7 +46,6 @@ def policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
 
 
 def normalized_advantages(rows: list[Transition], enabled: bool = True):
-    """Normalize once over the rollout's genuine policy decisions only."""
     advantages = torch.tensor([r.advantage for r in rows], dtype=torch.float32)
     mask = torch.tensor([r.has_choice for r in rows], dtype=torch.bool)
     if not torch.isfinite(advantages).all():
@@ -67,7 +60,6 @@ def normalized_advantages(rows: list[Transition], enabled: bool = True):
 
 
 class PPOTrainer:
-    """Owns the optimizer; reuse this instance across rollout updates."""
     def __init__(self, model: nn.Module, config: PPOConfig | None = None,
                  *, seed: int = 42):
         self.model = model
@@ -108,12 +100,6 @@ class PPOTrainer:
         return total / max(count, 1)
 
     def update(self, buffer: RolloutBuffer) -> dict:
-        """Optimize one fresh rollout. Caller must clear it after success.
-
-        Accumulate one decision's gradient at a time: no padded action menus,
-        no retained minibatch graphs. Optimizer steps once per minibatch.
-        Policy/entropy means use only non-forced decisions; critic uses all.
-        """
         rows = buffer.transitions
         if not rows:
             raise ValueError('Cannot update PPO with an empty rollout')
@@ -121,8 +107,6 @@ class PPOTrainer:
         advantages = normalized_advantages(rows, cfg.normalize_advantages)
         if not all(isfinite(r.return_) for r in rows):
             raise ValueError('Non-finite value targets')
-        # Current model has no dropout or batch norm. Keep eval mode, as in
-        # rollout collection, to ensure identical behavior (autograd is on).
         self.model.eval()
         if cfg.verify_rollout:
             self._check_behavior(rows)
