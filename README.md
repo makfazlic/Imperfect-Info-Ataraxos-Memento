@@ -61,3 +61,25 @@ Behaviour comparisons exclude forced challenges. The action charts group bids
 by quantity (one or two dice) and show challenges as “Liar”. In `states.csv`,
 `bid_2_4` means a bid of two fours, `private` is the player's roll and
 `public` is the last bid. The full bid sequence is in `info_state`.
+
+## Goofspiel with OpenSpiel
+
+Two players each hold cards 1–4. Prize cards appear in random order. Players
+bid simultaneously with unused cards. The winner of each round is public and
+opposing bids stay hidden. OpenSpiel's turn-based wrapper keeps pending bids
+private. The final card plays automatically. The game pays +1 for a win,
+0 for a draw and −1 for a loss. Four cards keep exact evaluation tractable.
+
+Run separately from the repository root with matching seeds and budgets.
+
+```bash
+uv run --extra goofspiel python -m ataraxos.goofspiel.train --algorithm ppo --games 150000 --seed 43
+uv run --extra goofspiel python -m ataraxos.goofspiel.train --algorithm mmd --games 150000 --seed 43
+uv run --extra goofspiel python -m ataraxos.goofspiel.policy_comparison --seed 43
+```
+
+Outputs use `runs/goofspiel`. As in Liar's Dice, use `--output-dir` for a
+different training root and `--root` for analysis. Use `analyze` to plot the
+evaluation CSVs and `policy_analysis` for per-state probabilities and bid
+differences by prize and round. Round-level charts count spent cards as
+zero probability. State CSVs leave unavailable bids blank.
