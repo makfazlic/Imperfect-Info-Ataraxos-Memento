@@ -30,7 +30,7 @@ class FullDuelResult:
     turn_count: int
     lp: tuple[int, int]
     termination: str
-    replay_path: Path
+    replay_path: Path | None
     agent1: str = "passive"
     agent2: str = "passive"
     illegal_actions: tuple[int, int] = (0, 0)
@@ -41,7 +41,7 @@ class FullDuelResult:
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
-        data["replay_path"] = str(self.replay_path)
+        data["replay_path"] = str(self.replay_path) if self.replay_path else None
         return data
 
 
@@ -174,8 +174,9 @@ def run_duel(
     max_decisions: int = 2000,
     output_dir: Path | None = None,
     replay_name: str | None = None,
+    save_replay: bool = True,
 ) -> FullDuelResult:
-    """Run one complete match and write a replayable evidence trace."""
+    """Run one complete match and optionally write its replay and summaries."""
 
     started_at = time.perf_counter()
     layout, core, harness_module, replay_module, state_module, tools_module = _load_upstream()
@@ -189,14 +190,18 @@ def run_duel(
     agents = (agent1, agent2)
     for agent in agents:
         agent.reset()
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    label = f"{_safe_name(agent1.name)}_vs_{_safe_name(agent2.name)}"
-    output_dir = output_dir or PROJECT_ROOT / "bench_data" / "runs" / f"{stamp}_full_duel_{label}"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    replay_path = output_dir / (replay_name or f"duel_seed_{seed}.jsonl")
-    replay_path.write_text("")
+    replay_path = None
+    if save_replay:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        label = f"{_safe_name(agent1.name)}_vs_{_safe_name(agent2.name)}"
+        output_dir = output_dir or PROJECT_ROOT / "bench_data" / "runs" / f"{stamp}_full_duel_{label}"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        replay_path = output_dir / (replay_name or f"duel_seed_{seed}.jsonl")
+        replay_path.write_text("")
 
     def log(payload: dict[str, Any]) -> None:
+        if replay_path is None:
+            return
         with replay_path.open("a") as handle:
             handle.write(json.dumps(payload, default=str, ensure_ascii=False) + "\n")
 
@@ -397,6 +402,9 @@ def run_duel(
         input_tokens=tuple(_usage(agent, "input_tokens") for agent in agents),
         output_tokens=tuple(_usage(agent, "output_tokens") for agent in agents),
     )
+    if replay_path is None:
+        return result
+
     elapsed_total = round(time.perf_counter() - started_at, 3)
     summary_row = {
         **result.to_dict(),

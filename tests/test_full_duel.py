@@ -223,3 +223,34 @@ def test_replay_frames_join_state_action_and_result(tmp_path, monkeypatch) -> No
     assert result["frames"][0]["engine_events"] == [{"event": "phase_changed"}]
     assert result["frames"][0]["fallback"] is True
     assert result["outcome"]["winner"] == 0
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_optional_duel_output(tmp_path, monkeypatch, save):
+    from unittest.mock import Mock
+
+    from ygobench.agents.passive_agent import PassiveAgent
+    from ygobench.engine import full_duel
+
+    deck = tmp_path / "test.ydk"
+    deck.write_text("#main\n" + "123\n" * 40)
+    output = tmp_path / "duel"
+    harness = Mock()
+    duel = harness.Harness.return_value
+    duel.state = SimpleNamespace(game_over=True, winner=0, turn_count=2, lp=[8000, 0])
+    duel.advance.return_value.events = []
+    layout = SimpleNamespace(root=tmp_path, engine_library=tmp_path)
+    monkeypatch.setattr(full_duel, "_load_upstream", lambda: (layout, Mock(), harness, None, None, None))
+    monkeypatch.setattr(full_duel, "_create_match", Mock())
+    monkeypatch.setattr(full_duel, "_add_deck", Mock())
+    options = {} if save else {"save_replay": False}
+    result = full_duel.run_duel(deck, deck, agent1=PassiveAgent(), agent2=PassiveAgent(),
+                                output_dir=output, **options)
+    assert result.winner == 0 and result.game_over
+    if save:
+        assert result.replay_path.is_file()
+        assert (output / "_summary.json").is_file()
+        assert (output / "metrics.json").is_file()
+    else:
+        assert result.to_dict()["replay_path"] is None
+        assert not output.exists()

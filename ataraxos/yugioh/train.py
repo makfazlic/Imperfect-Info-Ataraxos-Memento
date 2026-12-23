@@ -2,6 +2,7 @@
 import argparse
 import json
 import random
+import shutil
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -25,8 +26,16 @@ def serialized_config(config, algorithm):
     return data
 
 
+def check_disk_space(directory: Path, minimum_gib: float):
+    free = shutil.disk_usage(directory).free / 1024**3
+    if free < minimum_gib:
+        raise RuntimeError(f"Training stopped: {free:.2f} GiB free on {directory}, "
+                           f"minimum {minimum_gib:g} GiB")
+
+
 def save_checkpoint(path, model, trainer, vocab, config, update, attempts, *, algorithm='ppo'):
     """Save a completed update atomically; preserve the exact vocabulary."""
+    check_disk_space(path.parent, config.min_free_disk_gb)
     tmp = path.with_suffix('.tmp')
     torch.save({
         'algorithm': algorithm,
@@ -399,8 +408,10 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
     # A run is an independent experiment. Never overwrite previous results.
     output = Path(config.output_dir)
     output.mkdir(parents=True, exist_ok=False)
+    check_disk_space(output, config.min_free_disk_gb)
     (output / 'checkpoints').mkdir()
-    (output / 'duels').mkdir()
+    if config.save_replays:
+        (output / 'duels').mkdir()
     (output / 'config.json').write_text(json.dumps(serialized_config(config, algorithm), indent=2) + '\n')
     attempts = total_transitions = total_policy = total_accepted = 0
     save_checkpoint(output / 'checkpoints/initial.pt', model, trainer, vocab,
@@ -421,6 +432,7 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
             # No optimizer steps until the entire rollout is collected.
             while (buffer.accepted_duels < config.duels_per_update
                    and attempt_count < config.max_attempts_per_update):
+                check_disk_space(output, config.min_free_disk_gb)
                 seed = config.seed + attempts
                 # Keep training engine seeds separate from the reserved evaluation range.
                 if config.eval_seed <= seed < config.eval_seed + config.eval_duels:
@@ -433,6 +445,7 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
                 dashboard.begin_duel(seed)
                 result = run_duel(deck, deck, agent1=agents[0], agent2=agents[1],
                                   seed=seed, max_decisions=config.max_decisions,
+                                  save_replay=config.save_replays,
                                   output_dir=output / 'duels' / f'{attempts:06d}')
                 attempted_decisions += result.decisions
                 illegal_actions += sum(result.illegal_actions)
@@ -476,6 +489,7 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
                 save_checkpoint(output / 'checkpoints' / f'update_{update:04d}.pt',
                                 model, trainer, vocab, config, update, attempts, algorithm=algorithm)
                 dashboard.checkpoint(f'update_{update:04d}.pt')
+            check_disk_space(output, config.min_free_disk_gb)
             with (output / 'metrics.jsonl').open('a') as file:
                 file.write(json.dumps(row, allow_nan=False) + '\n')
             dashboard.update_finished(row)
@@ -495,6 +509,8 @@ def main():
     parser.add_argument('--duels-per-update', type=int, default=defaults.duels_per_update)
     parser.add_argument('--max-attempts-per-update', type=int)
     parser.add_argument('--max-decisions', type=int, default=defaults.max_decisions)
+    parser.add_argument('--save-replays', action=argparse.BooleanOptionalAction, default=defaults.save_replays)
+    parser.add_argument('--min-free-disk-gb', type=float, default=defaults.min_free_disk_gb)
     parser.add_argument('--checkpoint-every', type=int, default=defaults.checkpoint_every)
     parser.add_argument('--epochs', type=int, default=defaults.ppo.epochs)
     parser.add_argument('--seed', type=int, default=defaults.seed)
@@ -511,6 +527,7 @@ def main():
     config = replace(defaults, updates=args.updates, duels_per_update=args.duels_per_update,
                      max_attempts_per_update=attempt_limit, max_decisions=args.max_decisions,
                      checkpoint_every=args.checkpoint_every, seed=args.seed, deck=args.deck,
+                     save_replays=args.save_replays, min_free_disk_gb=args.min_free_disk_gb,
                      device=args.device, output_dir=output_dir,
                      ppo=replace(defaults.ppo, epochs=args.epochs))
     train(config, algorithm=args.algorithm, magnet_coef=args.magnet_coef,
