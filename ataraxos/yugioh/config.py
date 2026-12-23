@@ -32,6 +32,10 @@ class TrainConfig:
     eval_seed: int = 100_000
     eval_duels: int = 20  # balanced seats against each fixed opponent
 
+    # Storage management
+    save_replays: bool = False
+    min_free_disk_gb: float = 10.0
+
     def __post_init__(self):
         positive_ints = (
             self.torch_threads, self.updates, self.duels_per_update,
@@ -54,3 +58,7 @@ class TrainConfig:
             raise ValueError("Seeds must be nonnegative integers")
         if self.eval_seed == self.seed:
             raise ValueError("Use a separate evaluation seed")
+        if type(self.save_replays) is not bool:
+            raise ValueError("save_replays must be a boolean")
+        if not 0 <= self.min_free_disk_gb < float("inf"):
+            raise ValueError("Minimum free disk space must be finite and nonnegative")
