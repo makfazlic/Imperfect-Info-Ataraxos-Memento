@@ -1,5 +1,3 @@
-"""Matched CPU experiments for PPO and magnetic PPO."""
-
 import argparse
 import csv
 import json
