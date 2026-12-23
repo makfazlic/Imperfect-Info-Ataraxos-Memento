@@ -1,0 +1,139 @@
+from pathlib import Path
+import subprocess
+import sys
+from datetime import datetime
+from itertools import product
+
+ROOT = Path(__file__).resolve().parent
+GAMES = ("leduc_poker", "liars_dice", "goofspiel")
+FILES = "__init__ buffer config encoder environment evaluate mmd model ppo train".split()
+
+SETUP = {
+    "leduc_poker": b"""# LOAD GAME
+GAME = pyspiel.load_game("leduc_poker")""",
+    "liars_dice": b"""# LOAD GAME
+GAME = pyspiel.load_game("liars_dice")
+ACTIONS = tuple(f"bid_{n}_{f}" for n in (1, 2) for f in range(1, 7)) + ("liar",)""",
+    "goofspiel": b"""
+# LOAD GAME
+PARAMETERS = dict(players=2, num_cards=4, imp_info=True, points_order="random",
+                  returns_type="win_loss")
+GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
+ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
+}
+
+EXPERIMENT = "experiment_01"
+OUTPUT = ROOT.parent / "runs" / EXPERIMENT
+
+ALGORITHMS = ("ppo", "mmd")
+SEEDS = (42, 43, 44, 45, 46)
+
+OPENSPIEL_CONFIG = {
+    "games": 100_000,
+    "games-per-update": 256,
+    "eval-every": 10,
+}
+
+YUGIOH_CONFIG = {
+    "updates": 500,
+    "duels-per-update": 2,
+    "checkpoint-every": 10,
+}
+
+
+def comparable(path):
+    data = path.read_bytes()
+    game = path.parent.name
+    if path.stem == "environment":
+        newline = b"\r\n" if b"\r\n" in data else b"\n"
+        setup = SETUP[game].replace(b"\n", newline)
+        if setup not in data:
+            raise ValueError("unexpected game setup")
+        data = data.replace(setup, b"# GAME", 1)
+        name = dict(leduc_poker=b"cards", liars_dice=b"rolls", goofspiel=b"prizes")[game]
+        return data.replace(name + b", weights", b"outcomes, weights")
+    if path.stem in ("evaluate", "train"):
+        label = b"chips" if game == "leduc_poker" else b"reward"
+        data = data.replace(label + b"_vs_random", b"score_vs_random")
+        data = data.replace(b'f"' + label + b'=', b'f"score=')
+    if path.stem == "train":
+        folder = "leduc" if game == "leduc_poker" else game
+        data = data.replace(f'Path("runs/{folder}")'.encode(), b'Path("runs/game")')
+        if game == "goofspiel":
+            data = data.replace(b"GAME, PARAMETERS, play_hand", b"GAME, play_hand")
+            data = data.replace(b"game=PARAMETERS,", b"game=GAME.get_parameters(),")
+    return data
+
+
+def check_files():
+    errors = []
+    for name in FILES:
+        groups = {}
+        for game in GAMES:
+            path = ROOT / game / f"{name}.py"
+            try:
+                groups.setdefault(comparable(path), []).append(game)
+            except (OSError, ValueError) as exc:
+                errors.append(f"{game}/{path.name}: {exc}")
+        if len(groups) > 1:
+            variants = " vs ".join(", ".join(games) for games in groups.values())
+            errors.append(f"{name}.py differs: {variants}")
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
+def train_game(game, algorithm, seed):
+    directory = OUTPUT / game
+    run = directory / algorithm / str(seed)
+    config = YUGIOH_CONFIG if game == "yugioh" else OPENSPIEL_CONFIG
+
+    if game == "yugioh":
+        final = run / "checkpoints" / f"update_{config['updates']:04d}.pt"
+    else:
+        final = run / f"model_{config['games']}.pt"
+
+    if (run / "completed").exists() and final.is_file():
+        print(f"[SKIP] {game} | {algorithm} | seed={seed}")
+        return
+
+    if run.exists():
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        run.rename(run.with_name(f"{seed}_interrupted_{timestamp}"))
+
+    output = run if game == "yugioh" else directory
+
+    command = [
+        sys.executable,
+        "-m",
+        f"ataraxos.{game}.train",
+        "--algorithm", algorithm,
+        "--seed", str(seed),
+        "--output-dir", str(output),
+    ]
+
+    for key, value in config.items():
+        command.extend([f"--{key}", str(value)])
+
+    print(f"[TRAIN] {game} | {algorithm} | seed={seed}", flush=True)
+
+    subprocess.run(command, cwd=ROOT.parent, check=True)
+
+    if not final.is_file() or final.stat().st_size == 0:
+        raise RuntimeError(f"Missing final checkpoint: {final}")
+
+    (run / "completed").touch()
+
+
+def main():
+    check_files()
+
+    games = (*GAMES, "yugioh")
+
+    for game, seed, algorithm in product(games, SEEDS, ALGORITHMS):
+        train_game(game, algorithm, seed)
+
+    print("All training experiments completed.")
+
+
+if __name__ == "__main__":
+    main()
