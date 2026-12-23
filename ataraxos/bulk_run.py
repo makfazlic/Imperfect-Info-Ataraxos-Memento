@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import subprocess
 import sys
@@ -22,14 +23,21 @@ GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
 ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
 }
 
-EXPERIMENT = "experiment_01"
+EXPERIMENT = "experiment_02"
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
-ALGORITHMS = ("ppo", "mmd")
-SEEDS = (42, 43, 44, 45, 46)
+EXPERIMENTS = {
+    "ppo": ("ppo", {"entropy-coef": 0.01}),
+    "ppo_no_entropy": ("ppo", {"entropy-coef": 0.0}),
+    "mmd_magnet": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.0}),
+    "mmd_magnet_kl": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.1}),
+}
+SEEDS = (42, 43, 44)
+WORKERS = 2
+INCLUDE_YUGIOH = False
 
 OPENSPIEL_CONFIG = {
-    "games": 100_000,
+    "games": 10_000,
     "games-per-update": 256,
     "eval-every": 10,
 }
@@ -82,18 +90,21 @@ def check_files():
         raise SystemExit("\n".join(errors))
 
 
-def train_game(game, algorithm, seed):
+def train_game(game, variant, seed):
     directory = OUTPUT / game
-    run = directory / algorithm / str(seed)
-    config = YUGIOH_CONFIG if game == "yugioh" else OPENSPIEL_CONFIG
+    run = directory / variant / str(seed)
 
     if game == "yugioh":
+        algorithm = variant
+        config = YUGIOH_CONFIG
         final = run / "checkpoints" / f"update_{config['updates']:04d}.pt"
     else:
+        algorithm, coefficients = EXPERIMENTS[variant]
+        config = {**OPENSPIEL_CONFIG, "variant": variant, **coefficients}
         final = run / f"model_{config['games']}.pt"
 
-    if (run / "completed").exists() and final.is_file():
-        print(f"[SKIP] {game} | {algorithm} | seed={seed}")
+    if (run / "completed").exists() and final.is_file() and final.stat().st_size:
+        print(f"[SKIP] {game} | {variant} | seed={seed}")
         return
 
     if run.exists():
@@ -114,7 +125,7 @@ def train_game(game, algorithm, seed):
     for key, value in config.items():
         command.extend([f"--{key}", str(value)])
 
-    print(f"[TRAIN] {game} | {algorithm} | seed={seed}", flush=True)
+    print(f"[TRAIN] {game} | {variant} | seed={seed}", flush=True)
 
     subprocess.run(command, cwd=ROOT.parent, check=True)
 
@@ -127,10 +138,19 @@ def train_game(game, algorithm, seed):
 def main():
     check_files()
 
-    games = (*GAMES, "yugioh")
+    jobs = product(GAMES, EXPERIMENTS, SEEDS)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = [pool.submit(train_game, *job) for job in jobs]
+        try:
+            for future in as_completed(futures):
+                future.result()
+        finally:
+            for future in futures:
+                future.cancel()
 
-    for game, seed, algorithm in product(games, SEEDS, ALGORITHMS):
-        train_game(game, algorithm, seed)
+    if INCLUDE_YUGIOH:
+        for algorithm, seed in product(("ppo", "mmd"), SEEDS):
+            train_game("yugioh", algorithm, seed)
 
     print("All training experiments completed.")
 
