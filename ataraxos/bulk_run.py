@@ -23,7 +23,11 @@ GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
 ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
 }
 
-EXPERIMENT = "experiment_02"
+EXPERIMENT = "experiment_01"
+
+SEEDS = (42,)
+WORKERS = 2
+
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
 EXPERIMENTS = {
@@ -32,12 +36,10 @@ EXPERIMENTS = {
     "mmd_magnet": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.0}),
     "mmd_magnet_kl": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.1}),
 }
-SEEDS = (42, 43, 44)
-WORKERS = 2
 INCLUDE_YUGIOH = False
 
 OPENSPIEL_CONFIG = {
-    "games": 10_000,
+    "games": 150_000,
     "games-per-update": 256,
     "eval-every": 10,
 }
