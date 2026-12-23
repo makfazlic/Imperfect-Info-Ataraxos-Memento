@@ -65,7 +65,6 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path):
             buffer = RolloutBuffer(config.gae_lambda)
             for hand in range(start, end):
                 play_hand(model, buffer, seed, hand)
-            # Reset by update so divergent trajectory lengths cannot shift future seeds.
             trainer.generator.manual_seed(shuffle.getrandbits(63))
             metrics = trainer.update(buffer)
             print(json.dumps(dict(update=update, games=end, **metrics), allow_nan=False), file=log)
