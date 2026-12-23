@@ -1,5 +1,3 @@
-"""Exact evaluation of stochastic policies over the full Leduc game tree."""
-
 from functools import cache
 
 import pyspiel

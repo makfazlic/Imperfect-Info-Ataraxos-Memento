@@ -1,5 +1,3 @@
-"""Exact evaluation of stochastic policies over the full Liar's Dice game tree."""
-
 from functools import cache
 
 import pyspiel

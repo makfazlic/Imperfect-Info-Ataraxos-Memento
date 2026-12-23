@@ -1,5 +1,3 @@
-"""Exact evaluation of stochastic policies over the full Goofspiel game tree."""
-
 from functools import cache
 
 import pyspiel
