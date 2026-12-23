@@ -217,7 +217,7 @@ def run_duel(
         rng = random.Random(seed)
         rng.shuffle(deck1["main"])
         rng.shuffle(deck2["main"])
-        _create_match(engine, core, seed=seed, flags=core.DUEL_MODE_MR5)
+        _create_match(engine, core, seed=seed, flags=core.DUEL_MODE_GOAT)
         _add_deck(engine, core, player=0, deck=deck1)
         _add_deck(engine, core, player=1, deck=deck2)
         log(
@@ -231,7 +231,7 @@ def run_duel(
                     getattr(agent1, "provider_config", {"name": agent1.name}),
                     getattr(agent2, "provider_config", {"name": agent2.name}),
                 ],
-                "rules": "MR5",
+                "rules": "GOAT",
                 "starting_lp": 8000,
                 "starting_hand": 5,
                 "draw_per_turn": 1,
