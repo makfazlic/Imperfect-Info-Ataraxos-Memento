@@ -5,15 +5,16 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-EXPERIMENT = Path("runs/experiment_02_long")
+EXPERIMENT = Path("runs/experiment_03_magnets")
 YGO = EXPERIMENT / "yugioh"
 SHOW_PLOTS = False
 SEED = "42"
 MODELS = {
     "ppo": ("PPO", "#2066bc", "-"),
-    "ppo_no_entropy": ("PPO without entropy", "#bc6000", ":"),
-    "mmd_magnet": ("MMD magnet", "#008462", "--"),
-    "mmd_magnet_kl": ("MMD magnet + KL", "#ba2554", "-."),
+    "mmd_uniform": ("Uniform", "#008462", "--"),
+    "mmd_initial": ("Initial", "#bc6000", ":"),
+    "mmd_ema": ("EMA", "#ba2554", "-."),
+    "mmd_lagged": ("Lagged", "#7849ae", "-"),
 }
 KL = "KL divergence · 20-update rolling mean"
 
@@ -73,7 +74,7 @@ def plot(game, title, runs, key):
     for model, rows in runs.items():
         if not rows:
             continue
-        label, color, style = MODELS[model] if model != "mmd" else ("MMD", "#ba2554", "--")
+        label, color, style = MODELS[model]
         x = [int(r["games"]) for r in rows]
         y = [float(r[key]) for r in rows]
         width = (2.9 if model == "ppo" else 1.9) * (.62 if len(x) > 200 else 1)
@@ -83,7 +84,7 @@ def plot(game, title, runs, key):
             width = 2.2
         ax.plot(x, y, style, color=color, linewidth=width, marker="o" if len(x) < 8 or key=="win_rate" else None)
         dot, = ax.plot([], [], "o", color=color, mec="white", ms=8, zorder=6)
-        top = .79 - .205 * len(curves)
+        top = .79 - .165 * len(curves)
         panel.plot([.08, .22], [top, top], style, color=color, lw=2.5)
         panel.text(.26, top, label, va="center", color=color, fontsize=10, weight="bold")
         value = panel.text(.08, top-.09, "", va="center", color=ink, fontsize=15, weight="bold")
@@ -173,7 +174,7 @@ def evaluate_checkpoint(path, games):
 
 
 def yugioh():
-    paths = {m: YGO / m / SEED for m in ("ppo", "mmd")}
+    paths = {m: YGO / m / SEED for m in MODELS}
     runs = {m: read(p / "metrics.jsonl") for m, p in paths.items()}
     checkpoints = {}
     for m, rows in runs.items():
@@ -187,13 +188,13 @@ def yugioh():
                 checkpoints[m][t] = (path, row["games"])
     plot("Yu-Gi-Oh!", "Training entropy (nats)", runs, "entropy")
     plot("Yu-Gi-Oh!", KL, runs, "kl_new_old")
-    steps = [t for t in range(0, 1001, 100) if t in checkpoints["ppo"] and t in checkpoints["mmd"]]
+    steps = [t for t in range(0, 1001, 100) if all(t in checkpoints[m] for m in MODELS)]
     if not steps:
         print("No shared Yu-Gi-Oh checkpoints for win rates.")
         return
     import torch
     torch.set_num_threads(1)
-    rates = {"ppo": [], "mmd": []}
+    rates = {m: [] for m in MODELS}
     for t in steps:
         for m in rates:
             path, games = checkpoints[m][t]

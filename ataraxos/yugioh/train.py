@@ -9,6 +9,8 @@ from pathlib import Path
 
 import torch
 
+from ..magnets import add_magnet_arguments, magnet_options
+
 from .agent import AtaraxosAgent
 from .buffer import RolloutBuffer
 from .config import TrainConfig
@@ -22,7 +24,7 @@ def serialized_config(config, algorithm):
     data = asdict(config)
     if algorithm == 'mmd':
         data['algorithm'] = algorithm
-        data['magnet'] = 'uniform_legal'
+        data['magnet'] = config.ppo.magnet
     return data
 
 
@@ -44,6 +46,7 @@ def save_checkpoint(path, model, trainer, vocab, config, update, attempts, *, al
         'config': serialized_config(config, algorithm),
         'vocab': vocab,
         'model_state_dict': model.state_dict(),
+        **({'magnet_state': trainer.magnet.state_dict()} if algorithm == 'mmd' else {}),
         'optimizer_state_dict': trainer.optimizer.state_dict(),
         'shuffle_rng_state': trainer.generator.get_state(),
         'torch_rng_state': torch.get_rng_state(),
@@ -318,7 +321,7 @@ class TrainingDashboard:
         magnetic_settings = None
         if self.algorithm == 'mmd':
             magnetic_settings = Text(
-                f"Uniform magnet · α {cfg.ppo.magnet_coef:g} · β {cfg.ppo.behavior_kl_coef:g} · entropy bonus off",
+                f"{cfg.ppo.magnet} magnet · α {cfg.ppo.magnet_coef:g} · β {cfg.ppo.behavior_kl_coef:g} · entropy bonus off",
                 style="dim")
         min_height = 30 if self.algorithm == 'mmd' else 25
         if self.console.height < min_height or self.console.width < 78:
@@ -372,7 +375,7 @@ class TrainingDashboard:
 
 
 
-def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl_coef=None):
+def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl_coef=None, magnet_settings=None):
     from ygobench.engine.full_duel import run_duel
 
     if algorithm == 'mmd':
@@ -382,7 +385,7 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
         beta = MMDConfig().behavior_kl_coef if behavior_kl_coef is None else behavior_kl_coef
         settings = asdict(config.ppo)
         settings.update(entropy_coef=0.0, magnet_coef=alpha, behavior_kl_coef=beta)
-        config = replace(config, ppo=MMDConfig(**settings))
+        config = replace(config, ppo=MMDConfig(**settings, **(magnet_settings or {})))
         trainer_class = MMDTrainer
     elif algorithm == 'ppo':
         if magnet_coef is not None or behavior_kl_coef is not None:
@@ -517,8 +520,9 @@ def main():
     parser.add_argument('--deck', default=defaults.deck)
     parser.add_argument('--device', choices=('cpu', 'mps'), default=defaults.device)
     parser.add_argument('--output-dir', help='Default: runs/ppo_baseline or runs/mmd_baseline')
+    add_magnet_arguments(parser)
     args = parser.parse_args()
-    if args.algorithm == 'ppo' and (args.magnet_coef is not None or args.behavior_kl_coef is not None):
+    if args.algorithm == 'ppo' and (args.magnet_coef is not None or args.behavior_kl_coef is not None or magnet_options(args)):
         parser.error('Magnetic coefficients require --algorithm mmd')
     output_dir = (args.output_dir if args.output_dir is not None else
                   defaults.output_dir if args.algorithm == 'ppo' else 'runs/mmd_baseline')
@@ -531,7 +535,7 @@ def main():
                      device=args.device, output_dir=output_dir,
                      ppo=replace(defaults.ppo, epochs=args.epochs))
     train(config, algorithm=args.algorithm, magnet_coef=args.magnet_coef,
-          behavior_kl_coef=args.behavior_kl_coef)
+          behavior_kl_coef=args.behavior_kl_coef, magnet_settings=magnet_options(args))
 
 
 if __name__ == '__main__':

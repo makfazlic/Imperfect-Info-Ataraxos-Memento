@@ -8,6 +8,8 @@ from pathlib import Path
 
 import torch
 
+from ..magnets import add_magnet_arguments, magnet_options
+
 from .buffer import RolloutBuffer
 from .config import TrainConfig
 from .environment import GAME, play_hand
@@ -18,7 +20,7 @@ from .ppo import PPOConfig, PPOTrainer
 
 
 def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, variant=None,
-          magnet_coef=None, behavior_kl_coef=None):
+          magnet_coef=None, behavior_kl_coef=None, magnet_settings=None):
     run = output / (variant or algorithm) / str(seed)
     run.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(seed)
@@ -32,7 +34,7 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
         if behavior_kl_coef is not None:
             settings["behavior_kl_coef"] = behavior_kl_coef
         magnet = default_magnet if magnet_coef is None else magnet_coef
-        trainer = MMDTrainer(model, MMDConfig(**settings, magnet_coef=magnet))
+        trainer = MMDTrainer(model, MMDConfig(**settings, magnet_coef=magnet, **(magnet_settings or {})))
 
     metadata = dict(
         algorithm=algorithm,
@@ -57,6 +59,8 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
             writer.writerow({"games": games, **scores})
             file.flush()
             torch.save(model.state_dict(), run / f"model_{games}.pt")
+            if algorithm == "mmd" and trainer.magnet.reference is not None:
+                torch.save(trainer.magnet.state_dict(), run / f"magnet_{games}.pt")
             print(
                 f"{variant or algorithm} seed={seed} games={games} "
                 f"reward={scores['reward_vs_random']:+.4f} "
@@ -89,10 +93,11 @@ def main():
     parser.add_argument("--games-per-update", type=int, default=TrainConfig.games_per_update)
     parser.add_argument("--eval-every", type=int, default=TrainConfig.eval_every)
     parser.add_argument("--output-dir", type=Path, default=Path("runs/liars_dice"))
+    add_magnet_arguments(parser)
     args = parser.parse_args()
     if min(args.games, args.games_per_update, args.eval_every) < 1:
         parser.error("Game counts and evaluation interval must be positive.")
-    if args.algorithm == "ppo" and (args.magnet_coef is not None or args.behavior_kl_coef is not None):
+    if args.algorithm == "ppo" and (args.magnet_coef is not None or args.behavior_kl_coef is not None or magnet_options(args)):
         parser.error("Magnetic coefficients require MMD.")
     if args.algorithm == "mmd" and args.entropy_coef is not None:
         parser.error("Use --magnet-coef for MMD.")
@@ -103,7 +108,7 @@ def main():
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
     train(config, args.algorithm, args.seed, args.output_dir, variant=args.variant,
-          magnet_coef=args.magnet_coef, behavior_kl_coef=args.behavior_kl_coef)
+          magnet_coef=args.magnet_coef, behavior_kl_coef=args.behavior_kl_coef, magnet_settings=magnet_options(args))
 
 
 if __name__ == "__main__":

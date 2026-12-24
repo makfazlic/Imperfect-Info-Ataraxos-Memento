@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from math import isfinite, log
+from math import isfinite
 
 import torch
 from torch import nn
 
+from ..magnets import Magnet
 from .buffer import RolloutBuffer
 from .ppo import PPOConfig, PPOTrainer, policy_terms, normalized_advantages
 
@@ -12,6 +13,9 @@ from .ppo import PPOConfig, PPOTrainer, policy_terms, normalized_advantages
 class MMDConfig(PPOConfig):
     # The magnet replaces the baseline's entropy bonus, not adds to it.
     entropy_coef: float = 0.0
+    magnet: str = "uniform"
+    magnet_decay: float = 0.99
+    magnet_interval: int = 20
     magnet_coef: float = 0.01
     behavior_kl_coef: float = 0.1
 
@@ -24,19 +28,6 @@ class MMDConfig(PPOConfig):
             raise ValueError('Magnetic coefficients must be finite and nonnegative')
 
 
-def magnetic_policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
-                          action: int, advantage: float, clip_range: float):
-    """Return PPO surrogate, entropy, behavior KL, uniform magnet KL, clip flag.
-
-    All entries of logits correspond to available actions. The behavior policy
-    is detached by policy_terms. The magnet is fixed for this decision.
-    """
-    policy, entropy, behavior_kl, clipped = policy_terms(
-        logits, old_logits, action, advantage, clip_range)
-    magnet_kl = log(logits.numel()) - entropy
-    return policy, entropy, behavior_kl, magnet_kl, clipped
-
-
 class MMDTrainer(PPOTrainer):
     """Same rollout and optimizer mechanics as PPO with magnetic loss terms."""
     def __init__(self, model: nn.Module, config: MMDConfig | None = None,
@@ -44,6 +35,8 @@ class MMDTrainer(PPOTrainer):
         if config is not None and not isinstance(config, MMDConfig):
             raise TypeError('MMDTrainer requires MMDConfig')
         super().__init__(model, config if config is not None else MMDConfig(), seed=seed)
+        cfg = self.config
+        self.magnet = Magnet(model, cfg.magnet, cfg.magnet_decay, cfg.magnet_interval)
 
     def update(self, buffer: RolloutBuffer) -> dict:
         """Optimize one fresh rollout with magnetic regularization. Caller must clear it after success.
@@ -64,6 +57,7 @@ class MMDTrainer(PPOTrainer):
         self.model.eval()
         if cfg.verify_rollout:
             self._check_behavior(rows)
+        references = {}
         sums = dict(policy_loss=0., value_loss=0., entropy=0., clip_fraction=0.,
                     grad_norm=0., loss=0., magnet_kl=0., behavior_kl=0.)
         policy_seen = value_seen = steps = 0
@@ -83,9 +77,10 @@ class MMDTrainer(PPOTrainer):
                     sums['value_loss'] += value_loss.detach().item()
                     value_seen += 1
                     if row.has_choice:
-                        policy, entropy, behavior_kl, magnet_kl, clipped = magnetic_policy_terms(
+                        policy, entropy, behavior_kl, clipped = policy_terms(
                             logits, row.old_logits, row.action_index,
                             advantages[i], cfg.clip_range)
+                        magnet_kl = self.magnet.kl(logits, entropy, row.encoded, references, i)
                         loss = loss + (policy + cfg.magnet_coef * magnet_kl
                                        + cfg.behavior_kl_coef * behavior_kl) / choices
                         sums['magnet_kl'] += magnet_kl.detach().item()
@@ -104,6 +99,7 @@ class MMDTrainer(PPOTrainer):
                 sums['grad_norm'] += norm.item()
                 sums['loss'] += batch_loss
                 steps += 1
+        self.magnet.update(self.model)
         return {
             'transitions': len(rows), 'policy_decisions': buffer.policy_count,
             'optimizer_steps': steps,

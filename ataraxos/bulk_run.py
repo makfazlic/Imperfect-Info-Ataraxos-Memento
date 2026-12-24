@@ -25,7 +25,7 @@ GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
 ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
 }
 
-EXPERIMENT = "experiment_02_long"
+EXPERIMENT = "experiment_03_magnets"
 
 SEEDS = (42,)
 WORKERS = 4
@@ -33,10 +33,9 @@ WORKERS = 4
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
 EXPERIMENTS = {
-    "ppo": ("ppo", {"entropy-coef": 0.01}),
-    "ppo_no_entropy": ("ppo", {"entropy-coef": 0.0}),
-    "mmd_magnet": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.0}),
-    "mmd_magnet_kl": ("mmd", {"magnet-coef": 0.01, "behavior-kl-coef": 0.1}),
+    "ppo": ("ppo", {}),
+    **{f"mmd_{name}": ("mmd", {"magnet": name, "magnet-coef": 0.01, "behavior-kl-coef": 0.1})
+       for name in ("uniform", "initial", "ema", "lagged")},
 }
 
 INCLUDE_YUGIOH = True
@@ -98,13 +97,12 @@ def check_files():
 def train_game(game, variant, seed):
     directory = OUTPUT / game
     run = directory / variant / str(seed)
+    algorithm, coefficients = EXPERIMENTS[variant]
 
     if game == "yugioh":
-        algorithm = variant
-        config = YUGIOH_CONFIG
+        config = {**YUGIOH_CONFIG, **coefficients}
         final = run / "checkpoints" / f"update_{config['updates']:04d}.pt"
     else:
-        algorithm, coefficients = EXPERIMENTS[variant]
         config = {**OPENSPIEL_CONFIG, "variant": variant, **coefficients}
         final = run / f"model_{config['games']}.pt"
 
@@ -145,7 +143,7 @@ def train_game(game, variant, seed):
 def run_jobs():
     jobs = []
     if INCLUDE_YUGIOH:
-        jobs.extend(product(("yugioh",), ("mmd", "ppo"), SEEDS))
+        jobs.extend(product(("yugioh",), EXPERIMENTS, SEEDS))
     games = sorted(GAMES, key=lambda game: game != "goofspiel")
     jobs.extend(product(games, EXPERIMENTS, SEEDS))
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
