@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import fcntl
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -26,7 +28,7 @@ ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
 EXPERIMENT = "experiment_02_long"
 
 SEEDS = (42,)
-WORKERS = 2
+WORKERS = 4
 
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
@@ -130,7 +132,9 @@ def train_game(game, variant, seed):
 
     print(f"[TRAIN] {game} | {variant} | seed={seed}", flush=True)
 
-    subprocess.run(command, cwd=ROOT.parent, check=True)
+    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+               MKL_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1", TERM="dumb")
+    subprocess.run(command, cwd=ROOT.parent, check=True, env=env)
 
     if not final.is_file() or final.stat().st_size == 0:
         raise RuntimeError(f"Missing final checkpoint: {final}")
@@ -138,10 +142,12 @@ def train_game(game, variant, seed):
     (run / "completed").touch()
 
 
-def main():
-    check_files()
-
-    jobs = product(GAMES, EXPERIMENTS, SEEDS)
+def run_jobs():
+    jobs = []
+    if INCLUDE_YUGIOH:
+        jobs.extend(product(("yugioh",), ("mmd", "ppo"), SEEDS))
+    games = sorted(GAMES, key=lambda game: game != "goofspiel")
+    jobs.extend(product(games, EXPERIMENTS, SEEDS))
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = [pool.submit(train_game, *job) for job in jobs]
         try:
@@ -151,10 +157,16 @@ def main():
             for future in futures:
                 future.cancel()
 
-    if INCLUDE_YUGIOH:
-        for algorithm, seed in product(("ppo", "mmd"), SEEDS):
-            train_game("yugioh", algorithm, seed)
 
+def main():
+    check_files()
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with (OUTPUT / ".bulk.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"Bulk training already running in {OUTPUT}") from None
+        run_jobs()
     print("All training experiments completed.")
 
 
