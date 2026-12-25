@@ -1,14 +1,15 @@
 import csv
+from statistics import mean, stdev
 from hashlib import sha256
 import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-EXPERIMENT = Path("runs/experiment_03_magnets")
-YGO = EXPERIMENT / "yugioh"
+from .bulk_run import OUTPUT as EXPERIMENT, SEEDS, YUGIOH_CONFIG
+
+YGO = EXPERIMENT / "yugioh_10000"
 SHOW_PLOTS = False
-SEED = "42"
 MODELS = {
     "ppo": ("PPO", "#2066bc", "-"),
     "mmd_uniform": ("Uniform", "#008462", "--"),
@@ -30,12 +31,25 @@ def read(path):
         return [json.loads(line) for line in lines]
 
 
+def summarize(series, key):
+    values = []
+    for rows in series:
+        games = [int(row["games"]) for row in rows]
+        scores = [float(row[key]) for row in rows]
+        if key == "kl_new_old":
+            scores = [mean(scores[max(0,i-19):i+1]) for i in range(len(scores))]
+        values.append(dict(zip(games, scores)))
+    x = sorted(set.intersection(*(set(v) for v in values)))
+    samples = [[v[t] for v in values] for t in x]
+    return x, [mean(s) for s in samples], [stdev(s) for s in samples]
+
+
 def plot(game, title, runs, key):
     from bisect import bisect_left
     from math import isfinite
     from matplotlib.ticker import MaxNLocator, PercentFormatter
 
-    if not any(runs.values()):
+    if not all(all(series) for series in runs.values()):
         return
 
     unit = "duels" if game == "Yu-Gi-Oh!" else "games"
@@ -49,7 +63,7 @@ def plot(game, title, runs, key):
     fig.canvas.manager.set_window_title(f"{game} | {title}")
     fig.subplots_adjust(left=.095, bottom=.16, top=.76, right=.715)
     fig.text(.095, .915, game.upper(), fontsize=11, weight="bold", color="#2263B4")
-    fig.text(.945, .915, f"SEED  {SEED}", ha="right", color=muted, weight="bold")
+    fig.text(.945, .915, f"{len(SEEDS)} SEEDS   ·   MEAN ± 1 SD", ha="right", color=muted, weight="bold")
     fig.text(.095, .845, title, fontsize=20, weight="bold", color=ink)
     fig.text(.095, .798, hint, fontsize=11, color=muted)
     ax.set_facecolor(paper)
@@ -71,17 +85,14 @@ def plot(game, title, runs, key):
     panel.spines[:].set_visible(False)
     header = panel.text(.08, .91, "LATEST VALUES", fontsize=10, color=muted, weight="bold")
     curves = []
-    for model, rows in runs.items():
-        if not rows:
-            continue
+    for model, series in runs.items():
         label, color, style = MODELS[model]
-        x = [int(r["games"]) for r in rows]
-        y = [float(r[key]) for r in rows]
-        width = (2.9 if model == "ppo" else 1.9) * (.62 if len(x) > 200 else 1)
-        if key == "kl_new_old":
-            ax.plot(x, y, color=color, linewidth=.8, alpha=.15)
-            y = [sum(y[max(0,i-19):i+1])/min(i+1,20) for i in range(len(y))]
-            width = 2.2
+        x, y, sd = summarize(series, key)
+        if not x:
+            raise ValueError(f"No shared games for {game} {model} {key}")
+        width = 2.4 if model == "ppo" else 1.9
+        ax.fill_between(x, [v-d for v,d in zip(y, sd)], [v+d for v,d in zip(y, sd)],
+                        color=color, alpha=.12, linewidth=0)
         ax.plot(x, y, style, color=color, linewidth=width, marker="o" if len(x) < 8 or key=="win_rate" else None)
         dot, = ax.plot([], [], "o", color=color, mec="white", ms=8, zorder=6)
         top = .79 - .165 * len(curves)
@@ -115,7 +126,7 @@ def plot(game, title, runs, key):
     fig.canvas.mpl_connect("figure_leave_event", lambda event: inspect())
     slug = {"Leduc Poker": "leduc_poker", "Liar's Dice": "liars_dice",
             "GoofSpiel": "goofspiel", "Yu-Gi-Oh!": "yugioh"}[game]
-    folder = EXPERIMENT / "plots" / f"seed_{SEED}" / slug
+    folder = EXPERIMENT / "plots" / "five_seeds" / slug
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{key}.png"
     fig.savefig(path, dpi=220)
@@ -174,44 +185,40 @@ def evaluate_checkpoint(path, games):
 
 
 def yugioh():
-    paths = {m: YGO / m / SEED for m in MODELS}
-    runs = {m: read(p / "metrics.jsonl") for m, p in paths.items()}
-    checkpoints = {}
-    for m, rows in runs.items():
-        folder = paths[m] / "checkpoints"
-        checkpoints[m] = {0: (folder / "initial.pt", 0)} if (folder / "initial.pt").exists() else {}
-        for row in rows:
-            row["games"] = row["total_accepted_duels"]
-            t = row["update"]
-            path = folder / f"update_{t:04d}.pt"
-            if path.exists():
-                checkpoints[m][t] = (path, row["games"])
+    paths = {m: [YGO / m / str(seed) for seed in SEEDS] for m in MODELS}
+    runs = {m: [read(p / "metrics.jsonl") for p in folders] for m, folders in paths.items()}
+    for series in runs.values():
+        for rows in series:
+            for row in rows:
+                row["games"] = row["total_accepted_duels"]
     plot("Yu-Gi-Oh!", "Training entropy (nats)", runs, "entropy")
     plot("Yu-Gi-Oh!", KL, runs, "kl_new_old")
-    steps = [t for t in range(0, 1001, 100) if all(t in checkpoints[m] for m in MODELS)]
-    if not steps:
-        print("No shared Yu-Gi-Oh checkpoints for win rates.")
+    if not all((p / "completed").exists() for folders in paths.values() for p in folders):
+        print("Waiting for all Yu-Gi-Oh runs before evaluating win rates.")
         return
     import torch
     torch.set_num_threads(1)
     rates = {m: [] for m in MODELS}
-    for t in steps:
-        for m in rates:
-            path, games = checkpoints[m][t]
-            rates[m].append(evaluate_checkpoint(path, games))
+    for m, folders in paths.items():
+        for p in folders:
+            points = []
+            for t in range(0, YUGIOH_CONFIG["updates"] + 1, 500):
+                path = p / "checkpoints" / ("initial.pt" if t == 0 else f"update_{t:04d}.pt")
+                points.append(evaluate_checkpoint(path, t * YUGIOH_CONFIG["duels-per-update"]))
+            rates[m].append(points)
     plot("Yu-Gi-Oh!", "Win rate vs random (%)", rates, "win_rate")
 
 
 def main():
     for game, name in [("leduc_poker", "Leduc Poker"), ("liars_dice", "Liar's Dice"),
                        ("goofspiel", "GoofSpiel")]:
-        paths = {m: EXPERIMENT / game / m / SEED for m in MODELS}
-        scores = {m: read(p / "evaluation.csv") for m, p in paths.items()}
+        paths = {m: [EXPERIMENT / game / m / str(seed) for seed in SEEDS] for m in MODELS}
+        scores = {m: [read(p / "evaluation.csv") for p in folders] for m, folders in paths.items()}
         metric = "chips" if game == "leduc_poker" else "reward"
         plot(name, f"Average {metric} vs random", scores, metric + "_vs_random")
         plot(name, "Exploitability", scores, "exploitability")
         plot(name, "Policy entropy (nats)", scores, "entropy")
-        logs = {m: read(p / "metrics.jsonl") for m, p in paths.items()}
+        logs = {m: [read(p / "metrics.jsonl") for p in folders] for m, folders in paths.items()}
         plot(name, KL, logs, "kl_new_old")
     yugioh()
 

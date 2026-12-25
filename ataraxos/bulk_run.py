@@ -27,7 +27,8 @@ ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
 
 EXPERIMENT = "experiment_03_magnets"
 
-SEEDS = (42,)
+# Yu-Gi-Oh increments the seed per attempt and reserves 100000 for evaluation.
+SEEDS = (42, 200_042, 400_042, 600_042, 800_042)
 WORKERS = 4
 
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
@@ -47,9 +48,9 @@ OPENSPIEL_CONFIG = {
 }
 
 YUGIOH_CONFIG = {
-    "updates": 1_000,
+    "updates": 5_000,
     "duels-per-update": 2,
-    "checkpoint-every": 10,
+    "checkpoint-every": 100,
 }
 
 
@@ -95,7 +96,7 @@ def check_files():
 
 
 def train_game(game, variant, seed):
-    directory = OUTPUT / game
+    directory = OUTPUT / ("yugioh_10000" if game == "yugioh" else game)
     run = directory / variant / str(seed)
     algorithm, coefficients = EXPERIMENTS[variant]
 
