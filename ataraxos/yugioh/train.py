@@ -375,7 +375,58 @@ class TrainingDashboard:
 
 
 
-def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl_coef=None, magnet_settings=None):
+def restore_run(output, model, trainer, vocab, config, algorithm):
+    log = output / 'metrics.jsonl'
+    lines = log.read_bytes().splitlines(keepends=True) if log.exists() else []
+    folder = output / 'checkpoints'
+    paths = sorted(folder.glob('update_*.pt'), reverse=True)
+    for path in [*paths, folder / 'initial.pt']:
+        step = 0 if path.stem == 'initial' else int(path.stem.split('_')[1])
+        if step > len(lines):
+            continue
+        if step:
+            try:
+                last = json.loads(lines[step - 1])
+            except json.JSONDecodeError:
+                continue
+            if last['update'] != step:
+                raise ValueError(f'Unexpected metrics sequence at {path}')
+        break
+    checkpoint = torch.load(path, map_location='cpu', weights_only=True)
+    previous = checkpoint['config'].copy()
+    current = serialized_config(config, algorithm)
+    for key in ('output_dir', 'min_free_disk_gb', 'max_attempts_per_update', 'updates'):
+        previous.pop(key)
+        current.pop(key)
+    if (previous != current or checkpoint['algorithm'] != algorithm
+            or checkpoint['vocab'] != vocab or checkpoint['update'] != step
+            or (step and checkpoint['attempts'] != last['total_attempts'])):
+        raise ValueError(f'Incompatible checkpoint or metrics: {path}')
+    if step >= config.updates:
+        print(f"Already reached update {config.updates} at {path}", flush=True)
+        return step, checkpoint['attempts'], last
+    model.load_state_dict(checkpoint['model_state_dict'])
+    trainer.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+    trainer.generator.set_state(checkpoint['shuffle_rng_state'])
+    torch.set_rng_state(checkpoint['torch_rng_state'])
+    if algorithm == 'mmd':
+        state = checkpoint['magnet_state']
+        if state['name'] != config.ppo.magnet or state['steps'] != step:
+            raise ValueError('Inconsistent magnet checkpoint')
+        trainer.magnet.steps = step
+        if trainer.magnet.reference is not None:
+            trainer.magnet.reference.load_state_dict(state['reference'])
+    if len(lines) > step:
+        shutil.copy2(log, output / f'metrics_before_resume_{time.time_ns()}.jsonl')
+        tmp = log.with_suffix('.tmp')
+        tmp.write_bytes(b''.join(lines[:step]))
+        tmp.replace(log)
+    print(f'Resuming {path}', flush=True)
+    return step, checkpoint['attempts'], last if step else {}
+
+
+def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl_coef=None, magnet_settings=None,
+          resume=False):
     from ygobench.engine.full_duel import run_duel
 
     if algorithm == 'mmd':
@@ -408,20 +459,30 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
     buffer = RolloutBuffer(gamma=config.gamma, gae_lambda=config.gae_lambda,
                            td_lambda=config.td_lambda)
 
-    # A run is an independent experiment. Never overwrite previous results.
     output = Path(config.output_dir)
-    output.mkdir(parents=True, exist_ok=False)
+    if resume and config.save_replays:
+        raise ValueError('Resume requires replay saving to be disabled')
+    output.mkdir(parents=True, exist_ok=resume)
     check_disk_space(output, config.min_free_disk_gb)
-    (output / 'checkpoints').mkdir()
-    if config.save_replays:
-        (output / 'duels').mkdir()
+    if resume and (output / 'checkpoints/initial.pt').exists():
+        completed, attempts, last = restore_run(output, model, trainer, vocab, config, algorithm)
+    else:
+        (output / 'checkpoints').mkdir()
+        if config.save_replays:
+            (output / 'duels').mkdir()
+        completed, attempts, last = 0, 0, {}
+        save_checkpoint(output / 'checkpoints/initial.pt', model, trainer, vocab,
+                        config, 0, attempts, algorithm=algorithm)
+    if completed >= config.updates:
+        return output
     (output / 'config.json').write_text(json.dumps(serialized_config(config, algorithm), indent=2) + '\n')
-    attempts = total_transitions = total_policy = total_accepted = 0
-    save_checkpoint(output / 'checkpoints/initial.pt', model, trainer, vocab,
-                    config, 0, attempts, algorithm=algorithm)
+    total_transitions = last.get('total_transitions', 0)
+    total_policy = last.get('total_policy_decisions', 0)
+    total_accepted = last.get('total_accepted_duels', 0)
     with TrainingDashboard(config, deck, sum(p.numel() for p in model.parameters()), output,
                            algorithm=algorithm) as dashboard:
-        for update in range(1, config.updates + 1):
+        dashboard.state.update(attempts=attempts, accepted=total_accepted, completed=completed)
+        for update in range(completed + 1, config.updates + 1):
             buffer.clear()
             model.eval()
             start = time.perf_counter()
@@ -496,9 +557,9 @@ def train(config: TrainConfig, *, algorithm='ppo', magnet_coef=None, behavior_kl
             with (output / 'metrics.jsonl').open('a') as file:
                 file.write(json.dumps(row, allow_nan=False) + '\n')
             dashboard.update_finished(row)
-            buffer.clear()  # never reuse data from the previous policy
+            buffer.clear()
 
-    print(f'Training complete. Results: {output}', flush=True)
+    print(f'Training complete: {output}', flush=True)
     return output
 
 
@@ -520,6 +581,7 @@ def main():
     parser.add_argument('--deck', default=defaults.deck)
     parser.add_argument('--device', choices=('cpu', 'mps'), default=defaults.device)
     parser.add_argument('--output-dir', help='Default: runs/ppo_baseline or runs/mmd_baseline')
+    parser.add_argument('--resume', action='store_true')
     add_magnet_arguments(parser)
     args = parser.parse_args()
     if args.algorithm == 'ppo' and (args.magnet_coef is not None or args.behavior_kl_coef is not None or magnet_options(args)):
@@ -535,7 +597,8 @@ def main():
                      device=args.device, output_dir=output_dir,
                      ppo=replace(defaults.ppo, epochs=args.epochs))
     train(config, algorithm=args.algorithm, magnet_coef=args.magnet_coef,
-          behavior_kl_coef=args.behavior_kl_coef, magnet_settings=magnet_options(args))
+          behavior_kl_coef=args.behavior_kl_coef, magnet_settings=magnet_options(args),
+          resume=args.resume)
 
 
 if __name__ == '__main__':

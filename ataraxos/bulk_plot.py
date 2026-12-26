@@ -193,8 +193,10 @@ def yugioh():
                 row["games"] = row["total_accepted_duels"]
     plot("Yu-Gi-Oh!", "Training entropy (nats)", runs, "entropy")
     plot("Yu-Gi-Oh!", KL, runs, "kl_new_old")
-    if not all((p / "completed").exists() for folders in paths.values() for p in folders):
-        print("Waiting for all Yu-Gi-Oh runs before evaluating win rates.")
+    common = set.intersection(*({int(c.stem.split("_")[1]) for c in (p / "checkpoints").glob("update_*.pt")}
+                                for folders in paths.values() for p in folders))
+    if not common:
+        print("No shared Yu-Gi-Oh checkpoint yet.")
         return
     import torch
     torch.set_num_threads(1)
@@ -202,7 +204,7 @@ def yugioh():
     for m, folders in paths.items():
         for p in folders:
             points = []
-            for t in range(0, YUGIOH_CONFIG["updates"] + 1, 500):
+            for t in sorted({0, max(common)} | {t for t in common if t % 500 == 0}):
                 path = p / "checkpoints" / ("initial.pt" if t == 0 else f"update_{t:04d}.pt")
                 points.append(evaluate_checkpoint(path, t * YUGIOH_CONFIG["duels-per-update"]))
             rates[m].append(points)

@@ -1,14 +1,11 @@
-"""Clipped PPO baseline for variable-sized legal action menus.
-
-One rollout is collected with a frozen model, updated here, then cleared by
- the trainer. No MMD terms yet; the old distribution is retained for exact KL.
-"""
+"""Batched PPO and magnetic PPO for variable-sized legal action menus."""
 from dataclasses import dataclass
 from math import isfinite
 
 import torch
 from torch import nn
 
+from .batch import log_policy, pack, terms
 from .buffer import RolloutBuffer, Transition
 
 
@@ -76,101 +73,105 @@ class PPOTrainer:
                                           eps=1e-5)
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
 
-    def _forward(self, row: Transition):
-        device = next(self.model.parameters()).device
-        logits, value = self.model({k: v.to(device) for k, v in row.encoded.items()})
-        if logits.shape != row.old_logits.shape or value.ndim != 0:
-            raise ValueError('Model output does not match rollout')
-        if not torch.isfinite(logits).all() or not torch.isfinite(value):
-            raise FloatingPointError('Non-finite model output')
-        return logits, value
-
-    @torch.no_grad()
-    def _check_behavior(self, rows):
-        # Catch stale/mixed-policy rollouts before changing any parameters.
-        for row in rows:
-            logits, value = self._forward(row)
-            old = row.old_logits.to(logits.device).log_softmax(-1)
-            if (not torch.allclose(logits.log_softmax(-1), old, atol=1e-5, rtol=1e-5)
-                    or abs(value.item() - row.value) > 1e-5):
-                raise ValueError('Rollout does not match the current behavior model')
-
-    @torch.no_grad()
-    def _final_kl(self, rows):
-        total = count = 0
-        for row in rows:
-            if row.has_choice:
-                logits, _ = self._forward(row)
-                lp = logits.log_softmax(-1)
-                old = row.old_logits.to(logits.device).log_softmax(-1)
-                total += (lp.exp() * (lp - old)).sum().item()
-                count += 1
-        return total / max(count, 1)
+    magnet = None
 
     def update(self, buffer: RolloutBuffer) -> dict:
-        """Optimize one fresh rollout. Caller must clear it after success.
-
-        Accumulate one decision's gradient at a time: no padded action menus,
-        no retained minibatch graphs. Optimizer steps once per minibatch.
-        Policy/entropy means use only non-forced decisions; critic uses all.
-        """
         rows = buffer.transitions
         if not rows:
             raise ValueError('Cannot update PPO with an empty rollout')
         cfg = self.config
+        device = next(self.model.parameters()).device
         advantages = normalized_advantages(rows, cfg.normalize_advantages)
         if not all(isfinite(r.return_) for r in rows):
             raise ValueError('Non-finite value targets')
-        # Current model has no dropout or batch norm. Keep eval mode, as in
-        # rollout collection, to ensure identical behavior (autograd is on).
         self.model.eval()
-        if cfg.verify_rollout:
-            self._check_behavior(rows)
+        n = len(rows)
+        reference = self.magnet.reference if self.magnet else None
+        refs = []
+        size = cfg.minibatch_size
+        if cfg.verify_rollout or reference is not None:
+            with torch.no_grad():
+                for start in range(0, n, size):
+                    group = rows[start:start + size]
+                    batch = pack(group, device)
+                    sizes = [r.old_logits.numel() for r in group]
+                    if cfg.verify_rollout:
+                        logits, values = self.model.forward_batch(batch)
+                        old = torch.cat([r.old_logits for r in group]).to(device)
+                        expected = values.new_tensor([r.value for r in group])
+                        if (not torch.allclose(log_policy(logits, sizes), log_policy(old, sizes),
+                                               atol=1e-5, rtol=1e-5)
+                                or not torch.allclose(values, expected, atol=1e-5, rtol=0)):
+                            raise ValueError('Rollout does not match the current behavior model')
+                    if reference is not None:
+                        logits, _ = reference.forward_batch(batch)
+                        refs.extend(logits.split(sizes))
+
         sums = dict(policy_loss=0., value_loss=0., entropy=0., clip_fraction=0.,
-                    grad_norm=0., loss=0.)
-        policy_seen = value_seen = steps = 0
+                    grad_norm=0., loss=0., magnet_kl=0., behavior_kl=0.)
+        steps = 0
         for _ in range(cfg.epochs):
-            order = torch.randperm(len(rows), generator=self.generator).tolist()
-            for start in range(0, len(rows), cfg.minibatch_size):
-                indices = order[start:start + cfg.minibatch_size]
-                n = len(indices)
-                choices = sum(rows[i].has_choice for i in indices)
+            order = torch.randperm(n, generator=self.generator).tolist()
+            for start in range(0, n, size):
+                indices = order[start:start + size]
+                group = [rows[i] for i in indices]
+                batch = pack(group, device)
+                sizes = [r.old_logits.numel() for r in group]
                 self.optimizer.zero_grad(set_to_none=True)
-                batch_loss = 0.
-                for i in indices:
-                    row = rows[i]
-                    logits, value = self._forward(row)
-                    value_loss = (value - row.return_).square()
-                    loss = cfg.value_coef * value_loss / n
-                    sums['value_loss'] += value_loss.detach().item()
-                    value_seen += 1
-                    if row.has_choice:
-                        policy, entropy, _, clipped = policy_terms(
-                            logits, row.old_logits, row.action_index,
-                            advantages[i], cfg.clip_range)
-                        loss = loss + (policy - cfg.entropy_coef * entropy) / choices
-                        sums['policy_loss'] += policy.detach().item()
-                        sums['entropy'] += entropy.detach().item()
-                        sums['clip_fraction'] += clipped.detach().item()
-                        policy_seen += 1
-                    if not torch.isfinite(loss):
-                        raise FloatingPointError('Non-finite PPO loss')
-                    batch_loss += loss.detach().item()
-                    loss.backward()
+                logits, values = self.model.forward_batch(batch)
+                value_loss = (values - values.new_tensor([r.return_ for r in group])).square()
+                loss = cfg.value_coef * value_loss.mean()
+                sums['value_loss'] += value_loss.detach().sum().item()
+                if max(sizes) > 1:
+                    choices = batch['counts'] > 1
+                    logp = log_policy(logits, sizes)
+                    old = log_policy(torch.cat([r.old_logits for r in group]).to(device), sizes)
+                    actions = torch.tensor([r.action_index for r in group], device=device)
+                    adv = values.new_tensor([advantages[i] for i in indices])
+                    policy, entropy, kl, clipped = terms(logp, old, actions, adv, cfg.clip_range)
+                    objective = policy - cfg.entropy_coef * entropy
+                    if self.magnet:
+                        if reference is None:
+                            magnetic = batch['counts'].float().log() - entropy
+                        else:
+                            rho = log_policy(torch.cat([refs[i] for i in indices]), sizes)
+                            magnetic = (logp.exp() * (logp - rho)).sum(-1)
+                        objective = objective + cfg.magnet_coef * magnetic + cfg.behavior_kl_coef * kl
+                        sums['magnet_kl'] += magnetic[choices].detach().sum().item()
+                        sums['behavior_kl'] += kl[choices].detach().sum().item()
+                    loss = loss + objective[choices].mean()
+                    sums['policy_loss'] += policy[choices].detach().sum().item()
+                    sums['entropy'] += entropy[choices].detach().sum().item()
+                    sums['clip_fraction'] += clipped[choices].sum().item()
+                if not torch.isfinite(loss):
+                    raise FloatingPointError('Non-finite PPO loss')
+                loss.backward()
                 norm = nn.utils.clip_grad_norm_(self.model.parameters(), cfg.max_grad_norm,
-                                               error_if_nonfinite=True)
+                                                error_if_nonfinite=True)
                 self.optimizer.step()
                 sums['grad_norm'] += norm.item()
-                sums['loss'] += batch_loss
+                sums['loss'] += loss.item()
                 steps += 1
-        return {
-            'transitions': len(rows), 'policy_decisions': buffer.policy_count,
-            'optimizer_steps': steps,
-            'policy_loss': sums['policy_loss'] / max(policy_seen, 1),
-            'value_loss': sums['value_loss'] / value_seen,
-            'entropy': sums['entropy'] / max(policy_seen, 1),
-            'clip_fraction': sums['clip_fraction'] / max(policy_seen, 1),
-            'grad_norm': sums['grad_norm'] / steps,
-            'loss': sums['loss'] / steps,
-            'kl_new_old': self._final_kl(rows),
-        }
+
+        decisions = [r for r in rows if r.has_choice]
+        total = 0.
+        with torch.no_grad():
+            for start in range(0, len(decisions), size):
+                group = decisions[start:start + size]
+                sizes = [r.old_logits.numel() for r in group]
+                logits, _ = self.model.forward_batch(pack(group, device))
+                lp = log_policy(logits, sizes)
+                old = log_policy(torch.cat([r.old_logits for r in group]).to(device), sizes)
+                total += (lp.exp() * (lp - old)).sum().item()
+        count = max(1, len(decisions) * cfg.epochs)
+        metrics = dict(transitions=n, policy_decisions=len(decisions), optimizer_steps=steps,
+                       policy_loss=sums['policy_loss'] / count, value_loss=sums['value_loss'] / (n * cfg.epochs),
+                       entropy=sums['entropy'] / count, clip_fraction=sums['clip_fraction'] / count,
+                       grad_norm=sums['grad_norm'] / steps, loss=sums['loss'] / steps,
+                       kl_new_old=total / max(1, len(decisions)))
+        if self.magnet:
+            self.magnet.update(self.model)
+            metrics.update(magnet_kl=sums['magnet_kl'] / count,
+                           behavior_kl_during_update=sums['behavior_kl'] / count,
+                           magnet_coef=cfg.magnet_coef, behavior_kl_coef=cfg.behavior_kl_coef)
+        return metrics

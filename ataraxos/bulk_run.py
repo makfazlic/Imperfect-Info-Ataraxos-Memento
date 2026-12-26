@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import argparse
 import fcntl
 import os
 import subprocess
@@ -49,6 +50,7 @@ OPENSPIEL_CONFIG = {
 
 YUGIOH_CONFIG = {
     "updates": 5_000,
+    "max-attempts-per-update": 16,
     "duels-per-update": 2,
     "checkpoint-every": 100,
 }
@@ -111,7 +113,9 @@ def train_game(game, variant, seed):
         print(f"[SKIP] {game} | {variant} | seed={seed}")
         return
 
-    if run.exists():
+    if game == "yugioh":
+        (run / "completed").unlink(missing_ok=True)
+    elif run.exists():
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         run.rename(run.with_name(f"{seed}_interrupted_{timestamp}"))
 
@@ -126,6 +130,8 @@ def train_game(game, variant, seed):
         "--output-dir", str(output),
     ]
 
+    if game == "yugioh":
+        command.append("--resume")
     for key, value in config.items():
         command.extend([f"--{key}", str(value)])
 
@@ -141,23 +147,32 @@ def train_game(game, variant, seed):
     (run / "completed").touch()
 
 
-def run_jobs():
+def run_jobs(yugioh_only=False):
     jobs = []
-    if INCLUDE_YUGIOH:
+    if INCLUDE_YUGIOH or yugioh_only:
         jobs.extend(product(("yugioh",), EXPERIMENTS, SEEDS))
     games = sorted(GAMES, key=lambda game: game != "goofspiel")
-    jobs.extend(product(games, EXPERIMENTS, SEEDS))
+    if not yugioh_only:
+        jobs.extend(product(games, EXPERIMENTS, SEEDS))
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = [pool.submit(train_game, *job) for job in jobs]
-        try:
-            for future in as_completed(futures):
-                future.result()
-        finally:
-            for future in futures:
-                future.cancel()
+        futures = {pool.submit(train_game, *job): job for job in jobs}
+        failed = []
+        for future in as_completed(futures):
+            if future.exception():
+                failed.append(futures[future])
+                print(f"[FAILED] {futures[future]}: {future.exception()}", flush=True)
+        if failed:
+            raise SystemExit(f"Failed runs: {failed}")
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--yugioh-updates", type=int, help="Only Yu-Gi-Oh, total updates per model and seed")
+    updates = parser.parse_args().yugioh_updates
+    if updates is not None:
+        if not 100 <= updates <= 5000 or updates % YUGIOH_CONFIG['checkpoint-every']:
+            parser.error("Choose a multiple of 100 up to 5000 updates")
+        YUGIOH_CONFIG["updates"] = updates
     check_files()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with (OUTPUT / ".bulk.lock").open("a") as lock:
@@ -165,7 +180,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(f"Bulk training already running in {OUTPUT}") from None
-        run_jobs()
+        run_jobs(yugioh_only=updates is not None)
     print("All training experiments completed.")
 
 

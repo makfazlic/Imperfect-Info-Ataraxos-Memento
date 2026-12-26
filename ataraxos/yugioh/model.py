@@ -45,6 +45,12 @@ class ActorCritic(nn.Module):
         pooled = membership.T @ self.zone_projection(cards)  # [16, 32]
         state = self.state_encoder(torch.cat((pooled.flatten() / 10, encoded['global_features'])))
 
+        actions = self._actions(encoded, cards)
+        logits = self.actor(torch.cat((state.expand(actions.shape[0], -1), actions), dim=-1)).squeeze(-1)
+        value = self.critic(torch.cat((state, actions.mean(dim=0)))).squeeze(-1)
+        return logits, value
+
+    def _actions(self, encoded, cards):
         # Resolve board references; use standalone features for off-board cards.
         refs = encoded['action_card_refs']
         mask = encoded['action_card_mask']
@@ -58,8 +64,22 @@ class ActorCritic(nn.Module):
         reference_tokens = self.reference_encoder(torch.cat((referenced, roles, amounts), dim=-1))
         reference_summary = (reference_tokens * mask.unsqueeze(-1)).sum(dim=1)
 
-        # One shared scorer for every action; output order matches legal_actions.
-        actions = self.action_encoder(torch.cat((encoded['action_features'], reference_summary), dim=-1))
-        logits = self.actor(torch.cat((state.expand(actions.shape[0], -1), actions), dim=-1)).squeeze(-1)
-        value = self.critic(torch.cat((state, actions.mean(dim=0)))).squeeze(-1)
-        return logits, value
+        return self.action_encoder(torch.cat((encoded['action_features'], reference_summary), dim=-1))
+
+    def forward_batch(self, batch):
+        ids = batch['card_ids']
+        features = batch['card_features']
+        cards = self._card_tokens(ids, features)
+        sides = features[..., :len(SIDES)]
+        zones = features[..., len(SIDES):len(SIDES) + len(ZONES)]
+        membership = (sides.unsqueeze(-1) * zones.unsqueeze(-2)).flatten(2)
+        membership = membership * (ids != PAD_CARD).unsqueeze(-1)
+        pooled = membership.transpose(1, 2) @ self.zone_projection(cards)
+        state = self.state_encoder(torch.cat((pooled.flatten(1) / 10, batch['global_features']), -1))
+        actions = self._actions(batch, cards.flatten(0, 1))
+        owner = batch['owner']
+        logits = self.actor(torch.cat((state[owner], actions), -1)).squeeze(-1)
+        means = actions.new_zeros(len(state), actions.size(1)).index_add_(0, owner, actions)
+        means = means / batch['counts'][:, None]
+        values = self.critic(torch.cat((state, means), -1)).squeeze(-1)
+        return logits, values
