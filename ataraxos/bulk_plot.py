@@ -47,7 +47,7 @@ def summarize(series, key):
     return x, [mean(s) for s in samples], [stdev(s) for s in samples]
 
 
-def plot(game, title, runs, key):
+def plot(game, title, runs, key, alpha=None):
     from bisect import bisect_left
     from math import isfinite
     from matplotlib.ticker import MaxNLocator, PercentFormatter
@@ -106,7 +106,8 @@ def plot(game, title, runs, key):
         curves.append((x, y, dot, value, step))
 
     cursor = ax.axvline(curves[0][0][0], color=muted, lw=1, ls=":", visible=False)
-    fig.text(.75, .107, EXPERIMENT.name, color=muted, fontsize=10)
+    label = f"Magnet α = {alpha}" if alpha else EXPERIMENT.name
+    fig.text(.75, .107, label, color=muted, fontsize=10)
 
     def inspect(event=None):
         pos = event.xdata if event and event.inaxes is ax else None
@@ -129,7 +130,9 @@ def plot(game, title, runs, key):
     fig.canvas.mpl_connect("figure_leave_event", lambda event: inspect())
     slug = {"Leduc Poker": "leduc_poker", "Liar's Dice": "liars_dice",
             "GoofSpiel": "goofspiel", "Yu-Gi-Oh!": "yugioh"}[game]
-    folder = EXPERIMENT / "plots" / "five_seeds" / slug
+    folder = EXPERIMENT / "plots" / f"{len(SEEDS)}_seeds" / slug
+    if alpha:
+        folder = folder / f"alpha_{alpha}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{key}.png"
     fig.savefig(path, dpi=220)
@@ -214,17 +217,25 @@ def yugioh():
     plot("Yu-Gi-Oh!", "Win rate vs random (%)", rates, "win_rate")
 
 
-def main():
+def openspiel(alpha):
     for game, name in [("leduc_poker", "Leduc Poker"), ("liars_dice", "Liar's Dice"),
                        ("goofspiel", "GoofSpiel")]:
-        paths = {m: [EXPERIMENT / game / m / str(seed) for seed in SEEDS] for m in MODELS}
+        paths = {}
+        for model in MODELS:
+            variant = model if alpha == 0.01 or model in ("ppo", "mmd_none") else model + "_005"
+            paths[model] = [EXPERIMENT / game / variant / str(seed) for seed in SEEDS]
         scores = {m: [read(p / "evaluation.csv") for p in folders] for m, folders in paths.items()}
         metric = "chips" if game == "leduc_poker" else "reward"
-        plot(name, f"Average {metric} vs random", scores, metric + "_vs_random")
-        plot(name, "Exploitability", scores, "exploitability")
-        plot(name, "Policy entropy (nats)", scores, "entropy")
+        plot(name, f"Average {metric} vs random", scores, metric + "_vs_random", alpha)
+        plot(name, "Exploitability", scores, "exploitability", alpha)
+        plot(name, "Policy entropy (nats)", scores, "entropy", alpha)
         logs = {m: [read(p / "metrics.jsonl") for p in folders] for m, folders in paths.items()}
-        plot(name, KL, logs, "kl_new_old")
+        plot(name, KL, logs, "kl_new_old", alpha)
+
+
+def main():
+    openspiel(0.01)
+    openspiel(0.05)
     if INCLUDE_YUGIOH:
         yugioh()
 

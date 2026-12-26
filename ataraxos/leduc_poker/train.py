@@ -56,10 +56,12 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
         writer = csv.DictWriter(file, ["games", f"{SCORE}_vs_random", "entropy", "exploitability"])
         writer.writeheader()
 
-        def checkpoint(games):
+        def checkpoint(games, update=0):
             scores = evaluate(model)
             writer.writerow({"games": games, **scores})
             file.flush()
+            if update % 100 and games != config.games:
+                return
             torch.save(model.state_dict(), run / f"model_{games}.pt")
             if algorithm == "mmd" and trainer.magnet is not None and trainer.magnet.name != "uniform":
                 torch.save(trainer.magnet.state_dict(), run / f"magnet_{games}.pt")
@@ -79,7 +81,7 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
             metrics = trainer.update(buffer)
             print(json.dumps(dict(update=update, games=end, **metrics), allow_nan=False), file=log, flush=True)
             if update % config.eval_every == 0 or end == config.games:
-                checkpoint(end)
+                checkpoint(end, update)
 
 
 def main():

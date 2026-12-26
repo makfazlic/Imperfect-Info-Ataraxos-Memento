@@ -14,24 +14,26 @@ FILES = "__init__ buffer config encoder environment evaluate mmd model ppo train
 EXPERIMENT = "experiment_04_openspiel"
 
 # Yu-Gi-Oh increments the seed per attempt and reserves 100000 for evaluation.
-SEEDS = (42, 200_042, 400_042, 600_042, 800_042)
+SEEDS = (42, 200_042, 400_042, 600_042, 800_042, 1_000_042, 1_200_042)
 WORKERS = 4
 
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
 INCLUDE_YUGIOH = False
-MAGNETS = ("uniform", "initial", "ema", "lagged", "arithmetic", "geometric", "none")
-EXPERIMENTS = {"ppo": ("ppo", {})}
-for name in MAGNETS:
-    EXPERIMENTS[f"mmd_{name}"] = ("mmd", {
-        "magnet": name,
-        "magnet-coef": 0.0 if name == "none" else 0.01,
-        "behavior-kl-coef": 0.1,
-    })
+MAGNETS = ("uniform", "initial", "ema", "lagged", "arithmetic", "geometric")
+EXPERIMENTS = {
+    "ppo": ("ppo", {}),
+    "mmd_none": ("mmd", {"magnet": "none", "magnet-coef": 0.0, "behavior-kl-coef": 0.1}),
+}
+for alpha, suffix in ((0.01, ""), (0.05, "_005")):
+    for name in MAGNETS:
+        EXPERIMENTS[f"mmd_{name}{suffix}"] = ("mmd", {
+            "magnet": name, "magnet-coef": alpha, "behavior-kl-coef": 0.1,
+        })
 YUGIOH_VARIANTS = ("ppo", "mmd_uniform", "mmd_initial", "mmd_ema", "mmd_lagged")
 
 OPENSPIEL_CONFIG = {
-    "games": 150_000,
+    "games": 1_000_000,
     "games-per-update": 256,
     "eval-every": 20,
 }

@@ -19,7 +19,7 @@ def test_jobs():
     with patch.object(bulk_run, "train_game") as train:
         bulk_run.run_jobs()
     jobs = {call.args for call in train.call_args_list}
-    assert len(jobs) == train.call_count == 120
+    assert len(jobs) == train.call_count == 294
     assert {game for game, _, _ in jobs} == set(bulk_run.GAMES)
 
 
