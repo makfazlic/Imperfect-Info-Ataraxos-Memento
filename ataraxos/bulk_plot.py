@@ -6,7 +6,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from .bulk_run import OUTPUT as EXPERIMENT, SEEDS, YUGIOH_CONFIG
+from .bulk_run import OUTPUT as EXPERIMENT, SEEDS, YUGIOH_CONFIG, INCLUDE_YUGIOH, YUGIOH_VARIANTS
 
 YGO = EXPERIMENT / "yugioh_10000"
 SHOW_PLOTS = False
@@ -16,6 +16,9 @@ MODELS = {
     "mmd_initial": ("Initial", "#bc6000", ":"),
     "mmd_ema": ("EMA", "#ba2554", "-."),
     "mmd_lagged": ("Lagged", "#7849ae", "-"),
+    "mmd_arithmetic": ("Arithmetic", "#0284a4", "-."),
+    "mmd_geometric": ("Geometric", "#985133", "--"),
+    "mmd_none": ("No magnet", "#374151", ":"),
 }
 KL = "KL divergence · 20-update rolling mean"
 
@@ -95,11 +98,11 @@ def plot(game, title, runs, key):
                         color=color, alpha=.12, linewidth=0)
         ax.plot(x, y, style, color=color, linewidth=width, marker="o" if len(x) < 8 or key=="win_rate" else None)
         dot, = ax.plot([], [], "o", color=color, mec="white", ms=8, zorder=6)
-        top = .79 - .165 * len(curves)
+        top = .82 - .8 * len(curves) / len(runs)
         panel.plot([.08, .22], [top, top], style, color=color, lw=2.5)
         panel.text(.26, top, label, va="center", color=color, fontsize=10, weight="bold")
-        value = panel.text(.08, top-.09, "", va="center", color=ink, fontsize=15, weight="bold")
-        step = panel.text(.93, top-.09, "", va="center", ha="right", color=muted, fontsize=9)
+        value = panel.text(.08, top-.047, "", va="center", color=ink, fontsize=11, weight="bold")
+        step = panel.text(.93, top-.047, "", va="center", ha="right", color=muted, fontsize=8)
         curves.append((x, y, dot, value, step))
 
     cursor = ax.axvline(curves[0][0][0], color=muted, lw=1, ls=":", visible=False)
@@ -185,7 +188,7 @@ def evaluate_checkpoint(path, games):
 
 
 def yugioh():
-    paths = {m: [YGO / m / str(seed) for seed in SEEDS] for m in MODELS}
+    paths = {m: [YGO / m / str(seed) for seed in SEEDS] for m in YUGIOH_VARIANTS}
     runs = {m: [read(p / "metrics.jsonl") for p in folders] for m, folders in paths.items()}
     for series in runs.values():
         for rows in series:
@@ -200,7 +203,7 @@ def yugioh():
         return
     import torch
     torch.set_num_threads(1)
-    rates = {m: [] for m in MODELS}
+    rates = {m: [] for m in paths}
     for m, folders in paths.items():
         for p in folders:
             points = []
@@ -222,7 +225,8 @@ def main():
         plot(name, "Policy entropy (nats)", scores, "entropy")
         logs = {m: [read(p / "metrics.jsonl") for p in folders] for m, folders in paths.items()}
         plot(name, KL, logs, "kl_new_old")
-    yugioh()
+    if INCLUDE_YUGIOH:
+        yugioh()
 
 
 if __name__ == "__main__":

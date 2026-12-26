@@ -1,4 +1,5 @@
 import pyspiel
+import torch
 from torch import nn
 
 
@@ -18,3 +19,8 @@ class ActorCritic(nn.Module):
         hidden = self.body(encoded["info"])
         logits = self.actor(hidden)[encoded["legal"]]
         return logits, self.critic(hidden).squeeze(-1)
+
+    def batch(self, info, legal):
+        hidden = self.body(info)
+        logits = self.actor(hidden).gather(1, legal.clamp_min(0))
+        return logits.masked_fill(legal < 0, torch.finfo(logits.dtype).min), self.critic(hidden).squeeze(-1)

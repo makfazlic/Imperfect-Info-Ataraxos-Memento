@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-import argparse
 import fcntl
 import os
 import subprocess
@@ -12,21 +11,7 @@ ROOT = Path(__file__).resolve().parent
 GAMES = ("leduc_poker", "liars_dice", "goofspiel")
 FILES = "__init__ buffer config encoder environment evaluate mmd model ppo train".split()
 
-SETUP = {
-    "leduc_poker": b"""# LOAD GAME
-GAME = pyspiel.load_game("leduc_poker")""",
-    "liars_dice": b"""# LOAD GAME
-GAME = pyspiel.load_game("liars_dice")
-ACTIONS = tuple(f"bid_{n}_{f}" for n in (1, 2) for f in range(1, 7)) + ("liar",)""",
-    "goofspiel": b"""
-# LOAD GAME
-PARAMETERS = dict(players=2, num_cards=4, imp_info=True, points_order="random",
-                  returns_type="win_loss")
-GAME = pyspiel.convert_to_turn_based(pyspiel.load_game("goofspiel", PARAMETERS))
-ACTIONS = tuple(f"bid_{i + 1}" for i in range(GAME.num_distinct_actions()))""",
-}
-
-EXPERIMENT = "experiment_03_magnets"
+EXPERIMENT = "experiment_04_openspiel"
 
 # Yu-Gi-Oh increments the seed per attempt and reserves 100000 for evaluation.
 SEEDS = (42, 200_042, 400_042, 600_042, 800_042)
@@ -34,16 +19,19 @@ WORKERS = 4
 
 OUTPUT = ROOT.parent / "runs" / EXPERIMENT
 
-EXPERIMENTS = {
-    "ppo": ("ppo", {}),
-    **{f"mmd_{name}": ("mmd", {"magnet": name, "magnet-coef": 0.01, "behavior-kl-coef": 0.1})
-       for name in ("uniform", "initial", "ema", "lagged")},
-}
-
-INCLUDE_YUGIOH = True
+INCLUDE_YUGIOH = False
+MAGNETS = ("uniform", "initial", "ema", "lagged", "arithmetic", "geometric", "none")
+EXPERIMENTS = {"ppo": ("ppo", {})}
+for name in MAGNETS:
+    EXPERIMENTS[f"mmd_{name}"] = ("mmd", {
+        "magnet": name,
+        "magnet-coef": 0.0 if name == "none" else 0.01,
+        "behavior-kl-coef": 0.1,
+    })
+YUGIOH_VARIANTS = ("ppo", "mmd_uniform", "mmd_initial", "mmd_ema", "mmd_lagged")
 
 OPENSPIEL_CONFIG = {
-    "games": 500_000,
+    "games": 150_000,
     "games-per-update": 256,
     "eval-every": 20,
 }
@@ -58,25 +46,10 @@ YUGIOH_CONFIG = {
 
 def comparable(path):
     data = path.read_bytes()
-    game = path.parent.name
     if path.stem == "environment":
-        newline = b"\r\n" if b"\r\n" in data else b"\n"
-        setup = SETUP[game].replace(b"\n", newline)
-        if setup not in data:
-            raise ValueError("unexpected game setup")
-        data = data.replace(setup, b"# GAME", 1)
-        name = dict(leduc_poker=b"cards", liars_dice=b"rolls", goofspiel=b"prizes")[game]
-        return data.replace(name + b", weights", b"outcomes, weights")
-    if path.stem in ("evaluate", "train"):
-        label = b"chips" if game == "leduc_poker" else b"reward"
-        data = data.replace(label + b"_vs_random", b"score_vs_random")
-        data = data.replace(b'f"' + label + b'=', b'f"score=')
-    if path.stem == "train":
-        folder = "leduc" if game == "leduc_poker" else game
-        data = data.replace(f'Path("runs/{folder}")'.encode(), b'Path("runs/game")')
-        if game == "goofspiel":
-            data = data.replace(b"GAME, PARAMETERS, play_hand", b"GAME, play_hand")
-            data = data.replace(b"game=PARAMETERS,", b"game=GAME.get_parameters(),")
+        start = data.index(b"\nGAME =") if path.parent.name != "goofspiel" else data.index(b"\nPARAMETERS =")
+        end = data.index(b"@cache", start)
+        return data[:start] + data[end:]
     return data
 
 
@@ -147,13 +120,11 @@ def train_game(game, variant, seed):
     (run / "completed").touch()
 
 
-def run_jobs(yugioh_only=False):
+def run_jobs():
     jobs = []
-    if INCLUDE_YUGIOH or yugioh_only:
-        jobs.extend(product(("yugioh",), EXPERIMENTS, SEEDS))
-    games = sorted(GAMES, key=lambda game: game != "goofspiel")
-    if not yugioh_only:
-        jobs.extend(product(games, EXPERIMENTS, SEEDS))
+    if INCLUDE_YUGIOH:
+        jobs.extend(product(("yugioh",), YUGIOH_VARIANTS, SEEDS))
+    jobs.extend((game, variant, seed) for seed, game, variant in product(SEEDS, GAMES, EXPERIMENTS))
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(train_game, *job): job for job in jobs}
         failed = []
@@ -166,13 +137,6 @@ def run_jobs(yugioh_only=False):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--yugioh-updates", type=int, help="Only Yu-Gi-Oh, total updates per model and seed")
-    updates = parser.parse_args().yugioh_updates
-    if updates is not None:
-        if not 100 <= updates <= 5000 or updates % YUGIOH_CONFIG['checkpoint-every']:
-            parser.error("Choose a multiple of 100 up to 5000 updates")
-        YUGIOH_CONFIG["updates"] = updates
     check_files()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with (OUTPUT / ".bulk.lock").open("a") as lock:
@@ -180,7 +144,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(f"Bulk training already running in {OUTPUT}") from None
-        run_jobs(yugioh_only=updates is not None)
+        run_jobs()
     print("All training experiments completed.")
 
 

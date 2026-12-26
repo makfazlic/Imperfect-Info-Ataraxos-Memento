@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from .buffer import RolloutBuffer, Transition
+from .environment import game_table
 
 
 @dataclass(frozen=True)
@@ -30,21 +31,6 @@ class PPOConfig:
             raise ValueError('Invalid PPO configuration')
 
 
-def policy_terms(logits: torch.Tensor, old_logits: torch.Tensor,
-                 action: int, advantage: float, clip_range: float):
-    logp = logits.log_softmax(dim=-1)
-    old_logp = old_logits.detach().to(logits.device).log_softmax(dim=-1)
-    log_ratio = logp[action] - old_logp[action]
-    ratio = log_ratio.exp()
-    clipped = ratio.clamp(1 - clip_range, 1 + clip_range)
-    policy_loss = -torch.minimum(ratio * advantage, clipped * advantage)
-    probs = logp.exp()
-    entropy = -(probs * logp).sum()
-    kl = (probs * (logp - old_logp)).sum()
-    clip_fraction = ((ratio - 1).abs() > clip_range).float()
-    return policy_loss, entropy, kl, clip_fraction
-
-
 def normalized_advantages(rows: list[Transition], enabled: bool = True):
     advantages = torch.tensor([r.advantage for r in rows], dtype=torch.float32)
     mask = torch.tensor([r.has_choice for r in rows], dtype=torch.bool)
@@ -56,7 +42,7 @@ def normalized_advantages(rows: list[Transition], enabled: bool = True):
         if std > 1e-8:
             advantages[mask] = (selected - selected.mean()) / std
     advantages[~mask] = 0.0
-    return advantages.tolist()
+    return advantages
 
 
 class PPOTrainer:
@@ -68,92 +54,92 @@ class PPOTrainer:
                                           eps=1e-5)
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
 
-    def _forward(self, row: Transition):
-        device = next(self.model.parameters()).device
-        logits, value = self.model({k: v.to(device) for k, v in row.encoded.items()})
-        if logits.shape != row.old_logits.shape or value.ndim != 0:
-            raise ValueError('Model output does not match rollout')
-        if not torch.isfinite(logits).all() or not torch.isfinite(value):
-            raise FloatingPointError('Non-finite model output')
-        return logits, value
+    magnet = None
 
-    @torch.no_grad()
-    def _check_behavior(self, rows):
-        for row in rows:
-            logits, value = self._forward(row)
-            old = row.old_logits.to(logits.device).log_softmax(-1)
-            if (not torch.allclose(logits.log_softmax(-1), old, atol=1e-5, rtol=1e-5)
-                    or abs(value.item() - row.value) > 1e-5):
-                raise ValueError('Rollout does not match the current behavior model')
-
-    @torch.no_grad()
-    def _final_kl(self, rows):
-        total = count = 0
-        for row in rows:
-            if row.has_choice:
-                logits, _ = self._forward(row)
-                lp = logits.log_softmax(-1)
-                old = row.old_logits.to(logits.device).log_softmax(-1)
-                total += (lp.exp() * (lp - old)).sum().item()
-                count += 1
-        return total / max(count, 1)
+    def reference_policy(self, indices, info, legal):
+        return None
 
     def update(self, buffer: RolloutBuffer) -> dict:
         rows = buffer.transitions
         if not rows:
-            raise ValueError('Cannot update PPO with an empty rollout')
+            raise ValueError("Empty rollout")
         cfg = self.config
-        advantages = normalized_advantages(rows, cfg.normalize_advantages)
-        if not all(isfinite(r.return_) for r in rows):
-            raise ValueError('Non-finite value targets')
         self.model.eval()
-        if cfg.verify_rollout:
-            self._check_behavior(rows)
-        sums = dict(policy_loss=0., value_loss=0., entropy=0., clip_fraction=0.,
-                    grad_norm=0., loss=0.)
-        policy_seen = value_seen = steps = 0
+        _, states, menus = game_table()
+        indices = torch.tensor([r.info_index for r in rows])
+        info, legal = states[indices], menus[indices]
+        choices = (legal >= 0).sum(1) > 1
+        actions = torch.tensor([r.action_index for r in rows])
+        targets = torch.tensor([r.return_ for r in rows])
+        advantages = normalized_advantages(rows, cfg.normalize_advantages)
+        with torch.no_grad():
+            old = info.new_full(legal.shape, torch.finfo(info.dtype).min)
+            old[legal >= 0] = torch.cat([r.old_logits for r in rows])
+            old = old.log_softmax(-1)
+            if cfg.verify_rollout:
+                logits, values = self.model.batch(info, legal)
+                if (not torch.allclose(logits.log_softmax(-1), old, atol=1e-5)
+                        or not torch.allclose(values, torch.tensor([r.value for r in rows]), atol=1e-5)):
+                    raise ValueError("Rollout does not match the current policy")
+            rho = self.reference_policy(indices, info, legal)
+
+        beta = getattr(cfg, "behavior_kl_coef", None)
+        totals = dict(policy_loss=0., entropy=0., clip_fraction=0.)
+        if beta is not None:
+            totals.update(behavior_kl_during_update=0., magnet_kl=0.)
+        value_sum = loss_sum = norm_sum = 0.
+        steps = 0
         for _ in range(cfg.epochs):
-            order = torch.randperm(len(rows), generator=self.generator).tolist()
-            for start in range(0, len(rows), cfg.minibatch_size):
-                indices = order[start:start + cfg.minibatch_size]
-                n = len(indices)
-                choices = sum(rows[i].has_choice for i in indices)
+            for ix in torch.randperm(len(rows), generator=self.generator).split(cfg.minibatch_size):
+                logits, values = self.model.batch(info[ix], legal[ix])
+                errors = (values - targets[ix]).square()
+                loss = cfg.value_coef * errors.mean()
+                value_sum += errors.detach().sum().item()
+                mask = choices[ix]
+                if mask.any():
+                    j = ix[mask]
+                    lp = logits[mask].log_softmax(-1)
+                    probs = lp.exp()
+                    change = lp - old[j]
+                    ratio = change.gather(1, actions[j, None]).squeeze(1).exp()
+                    clipped = ratio.clamp(1 - cfg.clip_range, 1 + cfg.clip_range)
+                    adv = advantages[j]
+                    policy = -torch.minimum(ratio * adv, clipped * adv)
+                    entropy = -(probs * lp).sum(1)
+                    objective = policy - cfg.entropy_coef * entropy
+                    if beta is not None:
+                        behavior = (probs * change).sum(1)
+                        objective = objective + beta * behavior
+                        totals["behavior_kl_during_update"] += behavior.detach().sum().item()
+                        if rho is not None:
+                            magnetic = (probs * (lp - rho[j])).sum(1)
+                            objective = objective + cfg.magnet_coef * magnetic
+                            totals["magnet_kl"] += magnetic.detach().sum().item()
+                    loss = loss + objective.mean()
+                    totals["policy_loss"] += policy.detach().sum().item()
+                    totals["entropy"] += entropy.detach().sum().item()
+                    totals["clip_fraction"] += ((ratio - 1).abs() > cfg.clip_range).sum().item()
+                if not torch.isfinite(loss):
+                    raise FloatingPointError("Non-finite loss")
                 self.optimizer.zero_grad(set_to_none=True)
-                batch_loss = 0.
-                for i in indices:
-                    row = rows[i]
-                    logits, value = self._forward(row)
-                    value_loss = (value - row.return_).square()
-                    loss = cfg.value_coef * value_loss / n
-                    sums['value_loss'] += value_loss.detach().item()
-                    value_seen += 1
-                    if row.has_choice:
-                        policy, entropy, _, clipped = policy_terms(
-                            logits, row.old_logits, row.action_index,
-                            advantages[i], cfg.clip_range)
-                        loss = loss + (policy - cfg.entropy_coef * entropy) / choices
-                        sums['policy_loss'] += policy.detach().item()
-                        sums['entropy'] += entropy.detach().item()
-                        sums['clip_fraction'] += clipped.detach().item()
-                        policy_seen += 1
-                    if not torch.isfinite(loss):
-                        raise FloatingPointError('Non-finite PPO loss')
-                    batch_loss += loss.detach().item()
-                    loss.backward()
+                loss.backward()
                 norm = nn.utils.clip_grad_norm_(self.model.parameters(), cfg.max_grad_norm,
                                                error_if_nonfinite=True)
                 self.optimizer.step()
-                sums['grad_norm'] += norm.item()
-                sums['loss'] += batch_loss
+                norm_sum += norm.item()
+                loss_sum += loss.item()
                 steps += 1
-        return {
-            'transitions': len(rows), 'policy_decisions': buffer.policy_count,
-            'optimizer_steps': steps,
-            'policy_loss': sums['policy_loss'] / max(policy_seen, 1),
-            'value_loss': sums['value_loss'] / value_seen,
-            'entropy': sums['entropy'] / max(policy_seen, 1),
-            'clip_fraction': sums['clip_fraction'] / max(policy_seen, 1),
-            'grad_norm': sums['grad_norm'] / steps,
-            'loss': sums['loss'] / steps,
-            'kl_new_old': self._final_kl(rows),
-        }
+
+        if self.magnet is not None:
+            self.magnet.update(self.model)
+        count = buffer.policy_count
+        with torch.no_grad():
+            final = self.model.batch(info, legal)[0].log_softmax(-1)
+            kl = (final.exp() * (final - old)).sum().item() / max(count, 1)
+        metrics = {k: v / max(count * cfg.epochs, 1) for k, v in totals.items()}
+        metrics.update(transitions=len(rows), policy_decisions=count, optimizer_steps=steps,
+                       value_loss=value_sum / (len(rows) * cfg.epochs), grad_norm=norm_sum / steps,
+                       loss=loss_sum / steps, kl_new_old=kl)
+        if beta is not None:
+            metrics.update(magnet_coef=cfg.magnet_coef, behavior_kl_coef=beta)
+        return metrics

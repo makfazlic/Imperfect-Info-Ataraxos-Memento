@@ -5,7 +5,7 @@ import torch
 
 @dataclass
 class Transition:
-    encoded: dict[str, torch.Tensor]
+    info_index: int
     action_index: int
     old_logits: torch.Tensor
     value: float

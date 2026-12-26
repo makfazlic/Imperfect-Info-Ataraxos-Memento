@@ -12,7 +12,7 @@ from ..magnets import add_magnet_arguments, magnet_options
 
 from .buffer import RolloutBuffer
 from .config import TrainConfig
-from .environment import GAME, PARAMETERS, play_hand
+from .environment import GAME, PARAMETERS, RUN_DIR, SCORE, rollout
 from .evaluate import evaluate
 from .mmd import MMDConfig, MMDTrainer
 from .model import ActorCritic
@@ -34,6 +34,8 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
         if behavior_kl_coef is not None:
             settings["behavior_kl_coef"] = behavior_kl_coef
         magnet = default_magnet if magnet_coef is None else magnet_coef
+        if (magnet_settings or {}).get("magnet") == "none":
+            magnet = 0.0
         trainer = MMDTrainer(model, MMDConfig(**settings, magnet_coef=magnet, **(magnet_settings or {})))
 
     metadata = dict(
@@ -51,7 +53,7 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
         (run / "evaluation.csv").open("w", newline="") as file,
         (run / "metrics.jsonl").open("w") as log,
     ):
-        writer = csv.DictWriter(file, ["games", "reward_vs_random", "entropy", "exploitability"])
+        writer = csv.DictWriter(file, ["games", f"{SCORE}_vs_random", "entropy", "exploitability"])
         writer.writeheader()
 
         def checkpoint(games):
@@ -59,11 +61,11 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
             writer.writerow({"games": games, **scores})
             file.flush()
             torch.save(model.state_dict(), run / f"model_{games}.pt")
-            if algorithm == "mmd" and trainer.magnet.reference is not None:
+            if algorithm == "mmd" and trainer.magnet is not None and trainer.magnet.name != "uniform":
                 torch.save(trainer.magnet.state_dict(), run / f"magnet_{games}.pt")
             print(
                 f"{variant or algorithm} seed={seed} games={games} "
-                f"reward={scores['reward_vs_random']:+.4f} "
+                f"{SCORE}={scores[SCORE + '_vs_random']:+.4f} "
                 f"exploitability={scores['exploitability']:.4f}",
                 flush=True,
             )
@@ -72,11 +74,10 @@ def train(config: TrainConfig, algorithm: str, seed: int, output: Path, *, varia
         for update, start in enumerate(range(0, config.games, config.games_per_update), 1):
             end = min(start + config.games_per_update, config.games)
             buffer = RolloutBuffer(config.gae_lambda)
-            for hand in range(start, end):
-                play_hand(model, buffer, seed, hand)
+            rollout(model, buffer, seed, start, end)
             trainer.generator.manual_seed(shuffle.getrandbits(63))
             metrics = trainer.update(buffer)
-            print(json.dumps(dict(update=update, games=end, **metrics), allow_nan=False), file=log)
+            print(json.dumps(dict(update=update, games=end, **metrics), allow_nan=False), file=log, flush=True)
             if update % config.eval_every == 0 or end == config.games:
                 checkpoint(end)
 
@@ -92,8 +93,8 @@ def main():
     parser.add_argument("--games", type=int, default=TrainConfig.games)
     parser.add_argument("--games-per-update", type=int, default=TrainConfig.games_per_update)
     parser.add_argument("--eval-every", type=int, default=TrainConfig.eval_every)
-    parser.add_argument("--output-dir", type=Path, default=Path("runs/goofspiel"))
-    add_magnet_arguments(parser)
+    parser.add_argument("--output-dir", type=Path, default=Path("runs") / RUN_DIR)
+    add_magnet_arguments(parser, openspiel=True)
     args = parser.parse_args()
     if min(args.games, args.games_per_update, args.eval_every) < 1:
         parser.error("Game counts and evaluation interval must be positive.")
