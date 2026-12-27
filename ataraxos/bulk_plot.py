@@ -301,37 +301,39 @@ HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ataraxos • Magnet experiments</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#142942;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
-header{background:#112840;color:white}main,.head{max-width:1500px;margin:auto;padding:0 3.5%}
-.head,.row,.tabs,.choices,.brand{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.head,.row{justify-content:space-between}
-.head{min-height:72px;padding-block:14px}.brand{font-weight:800;letter-spacing:2px}.brand span{border-left:1px solid #496178;padding-left:16px;font-size:12px;color:#acc6dd;letter-spacing:1px}
-.progress{width:220px;height:5px;background:#35516b;border-radius:4px;overflow:hidden}.progress div{background:#52d5ba;height:100%}
-small,.sub{font-size:13px;color:#566b83;line-height:1.6}.head small{color:#c6d6e7}
-h1{margin:0 0 4px;font-size:29px;letter-spacing:-1px}h2{font-size:21px;letter-spacing:-.5px;margin:0 0 5px}
-.intro{margin:26px 0 20px}button,select{font:inherit;color:inherit;border:1px solid #d7e0e9;background:white;border-radius:8px;padding:9px 13px;cursor:pointer;font-weight:550}button:hover,select:hover{background:#edf4ff}
-button:disabled{opacity:.42;cursor:default}.tabs{gap:3px;background:#e3eaf2;padding:4px;border-radius:11px}
-.tabs button{background:transparent;border:0;color:#546781}.tabs button.on{color:#104ea2;background:white;box-shadow:0 1px 4px #1b416025}
-.card{background:white;border:1px solid #dae3ed;border-radius:17px;box-shadow:0 4px 20px #1b416008}
-.filters{display:flex;gap:16px;align-items:end;flex-wrap:wrap;padding:17px 22px;border-bottom:1px solid #e6edf4}
+*{box-sizing:border-box}
+body{margin:0;color:#222;font:14px Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1500px;margin:auto;padding:0 3%}
+.row,.tabs,.choices{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.row{justify-content:space-between}
+.intro{margin:18px 0 12px}
+small,.sub,#summary,#foot{color:#555;font-size:13px;line-height:1.6}
+h1,h2{margin:0 0 4px;font-size:18px}
+h2{font-size:16px}
+button,select{font:inherit;color:inherit;border:1px solid #bbb;background:white;border-radius:3px;padding:6px 9px;cursor:pointer}
+button:hover,select:hover{background:#f4f4f4}
+button:disabled{opacity:.42;cursor:default}
+.tabs button{border:0;border-radius:0;border-bottom:2px solid transparent}
+.tabs button.on{border-color:#2461ad;color:#164e94}
+.filters{display:flex;gap:16px;align-items:end;flex-wrap:wrap;padding:12px 0;border-block:1px solid #ddd}
 label{display:flex;align-items:center;gap:5px;cursor:pointer}input{accent-color:#2263cb}
-.field{display:grid;gap:6px}.cap,.field>span{font-size:11px;letter-spacing:1.2px;font-weight:700;text-transform:uppercase;color:#62758a}
-.push{margin-left:auto}.content{padding:22px}.grid{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:24px;margin-top:14px}
+.field{display:grid;gap:4px}.cap,.field>span{font-size:13px;font-weight:bold}
+.push{margin-left:auto}.content{padding-top:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:24px;margin-top:14px}
 aside{border-left:1px solid #e1e9f1;padding-left:18px}.link{color:#2260b4;border:none;background:none;padding:5px;font-size:12px}
 .item{display:flex;width:100%;align-items:center;padding:6px 4px;gap:9px;text-align:left;border:0;font-size:13px}
 .item.off{color:#8291a4;font-weight:400}.item.off i{opacity:.23}.item i{width:21px;border-top:3px solid}.item b{margin-left:auto;font-size:12px}
 #chart{position:relative;min-width:0}svg{display:block;width:100%;touch-action:pan-y;user-select:none}
-#tip{pointer-events:none;position:absolute;background:#102942f5;color:white;padding:10px 14px;border-radius:9px;box-shadow:0 3px 15px #10294230;font-size:12px;line-height:1.65;white-space:pre}
-#foot{background:#f7fafd;border-radius:10px;padding:12px 15px;margin-top:15px;color:#49627d;font-size:13px;line-height:1.6}
-#summary{font-weight:650;color:#146052;background:#e6f7f1;padding:8px 12px;border-radius:9px;font-size:13px}
+#tip{pointer-events:none;position:absolute;background:white;color:#222;border:1px solid #aaa;padding:8px;font-size:12px;line-height:1.65;white-space:pre}
+#foot{border-top:1px solid #ddd;padding-top:10px;margin-top:15px}
 #hint{margin:14px 0 24px}.choices{gap:8px;font-size:13px}.empty{margin:70px 0;text-align:center;color:#506780}
-@media(max-width:980px){.grid{grid-template-columns:1fr}aside{padding:0;border:none}#models{display:grid;grid-template-columns:repeat(2,1fr);gap:0 10px}.content{padding:14px}.push{margin:0}.progress{width:130px}}
-@media(max-width:550px){#models{grid-template-columns:1fr}.tabs button{padding:8px}.head .progress{display:none}#chart{overflow:auto}}
+@media(max-width:980px){.grid{grid-template-columns:1fr}aside{padding:0;border:none}#models{display:grid;grid-template-columns:repeat(2,1fr);gap:0 10px}.push{margin:0}}
+@media(max-width:550px){#models{grid-template-columns:1fr}.tabs button{padding:8px}#chart{overflow:auto}}
 </style></head><body>
-<header><div class="head"><div class="brand"><svg style="width:30px" viewBox="0 0 32 32"><path d="M2 27L16 4L30 27H23L16 15L9 27Z" fill="#56d8bd"/><circle cx="16" cy="25" r="3" fill="white"/></svg>ATARAXOS <span>EXPERIMENT 04</span></div><div class="row"><small id="status"></small><div class="progress"><div id="bar"></div></div></div></div></header>
 <main>
-<div class="row intro"><div><h1>Magnet comparison</h1><div id="stamp" class="sub"></div></div>
+<div class="row intro"><div><h1>Experiment 04 · Magnet comparison</h1>
+<div class="sub"><span id="status"></span> · <span id="stamp"></span></div></div>
 <nav class="tabs" id="views"><button class="on">Learning curves</button><button>Ranking</button><button>Strength effect</button></nav></div>
-<div class="card">
 <div class="filters">
 <label class="field"><span>Game</span><select id="game"><option value="leduc_poker">Leduc Poker</option><option value="liars_dice">Liar’s Dice</option><option value="goofspiel">Goofspiel</option></select></label>
 <label class="field"><span>Metric</span><select id="metric"><option>Exploitability</option><option>Payoff vs random</option><option>Policy entropy</option><option>Update KL</option><option>Magnet KL</option></select></label>
@@ -348,7 +350,7 @@ aside{border-left:1px solid #e1e9f1;padding-left:18px}.link{color:#2260b4;border
 <aside><div class="row"><span class="cap">Models</span><div><button id="all" class="link">All</button><button id="clear" class="link">Clear</button></div></div>
 <div class="sub" id="at"></div><div id="models"></div><small>Click to toggle. Double-click to isolate.</small></aside></div>
 <div id="foot"></div>
-</div></div>
+</div>
 <div id="hint" class="sub">Offline snapshot · Run bulk_plot again to refresh. Shading shows variation across training seeds.</div>
 </main>
 <script>
@@ -366,7 +368,6 @@ const metrics=["Exploitability","Payoff vs random","Policy entropy · nats","KL 
 const notes=["Lower is better · Best-response advantage","Higher is better · Expected payoff across both seats","Higher means more varied action probabilities","Higher means larger changes from the rollout policy","Higher means greater divergence from each model’s own reference"];
 let view=0, selected=new Set(), range=null, download="";
 $("status").textContent=fmt(data.complete)+" / "+fmt(data.total)+" runs complete";
-$("bar").style.width=100*data.complete/data.total+"%";
 $("stamp").textContent=fmt(data.target)+" games per run · "+data.updated;
 for(const seed of data.seeds)$("seed").add(new Option(fmt(seed),seed));
 function refresh(){range=null;draw()}
