@@ -265,19 +265,20 @@ def series(folder, magnetic):
     return result
 
 
-def dashboard(*, output=None, games_list=None, sources=None, strengths=None):
+def dashboard(*, output=None, sources=None, strengths=None):
     from datetime import datetime
     from .bulk_run import EXPERIMENTS, GAMES, OPENSPIEL_CONFIG
 
     output = output or EXPERIMENT
-    games_list = games_list or GAMES
-    sources = sources or {k: (EXPERIMENT, opts) for k, (_, opts) in EXPERIMENTS.items()}
+    if sources is None:
+        variants = {k: (EXPERIMENT, opts) for k, (_, opts) in EXPERIMENTS.items()}
+        sources = dict.fromkeys(GAMES, variants)
     games = {}
     complete = 0
     target = OPENSPIEL_CONFIG["games"]
-    for game in games_list:
+    for game, variants in sources.items():
         games[game] = {}
-        for variant, (root, options) in sources.items():
+        for variant, (root, options) in variants.items():
             runs = {}
             for seed in SEEDS:
                 folder = root / game / variant / str(seed)
@@ -293,7 +294,7 @@ def dashboard(*, output=None, games_list=None, sources=None, strengths=None):
                 key = f"mmd_{options['magnet']}@{options['magnet-coef']:g}"
             games[game][key] = runs
     payload = dict(games=games, seeds=SEEDS, complete=complete, target=target,
-                   total=len(games_list) * len(sources) * len(SEEDS), strengths=strengths,
+                   total=sum(map(len, games.values())) * len(SEEDS), strengths=strengths,
                    updated=datetime.now().strftime("%d %b %Y · %H:%M"))
     path = output / "plots" / "dashboard.html"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -313,7 +314,7 @@ main{max-width:1500px;margin:auto;padding:0 3%}
 .row,.tabs,.choices{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .row{justify-content:space-between}
 .intro{margin:18px 0 12px}
-small,.sub,#summary,#foot{color:#555;font-size:13px;line-height:1.6}
+small,.sub,#summary{color:#555;font-size:13px;line-height:1.6}
 h1,h2{margin:0 0 4px;font-size:18px}
 h2{font-size:16px}
 button,select{font:inherit;color:inherit;border:1px solid #bbb;background:white;border-radius:3px;padding:6px 9px;cursor:pointer}
@@ -331,8 +332,7 @@ aside{border-left:1px solid #e1e9f1;padding-left:18px}.link{color:#2260b4;border
 .item.off{color:#8291a4;font-weight:400}.item.off i{opacity:.23}.item i{width:21px;border-top:3px solid}.item b{margin-left:auto;font-size:12px}
 #chart{position:relative;min-width:0}svg{display:block;width:100%;touch-action:pan-y;user-select:none}
 #tip{pointer-events:none;position:absolute;background:white;color:#222;border:1px solid #aaa;padding:8px;font-size:12px;line-height:1.65;white-space:pre}
-#foot{border-top:1px solid #ddd;padding-top:10px;margin-top:15px}
-#hint{margin:14px 0 24px}.choices{gap:8px;font-size:13px}.empty{margin:70px 0;text-align:center;color:#506780}
+.choices{gap:8px;font-size:13px}.empty{margin:70px 0;text-align:center;color:#506780}
 @media(max-width:980px){.grid{grid-template-columns:1fr}aside{padding:0;border:none}#models{display:grid;grid-template-columns:repeat(2,1fr);gap:0 10px}.push{margin:0}}
 @media(max-width:550px){#models{grid-template-columns:1fr}.tabs button{padding:8px}#chart{overflow:auto}}
 </style></head><body>
@@ -354,10 +354,8 @@ aside{border-left:1px solid #e1e9f1;padding-left:18px}.link{color:#2260b4;border
 <label id="windowLabel">Summarize <select id="period"><option>Last 10%</option><option>Last checkpoint</option><option>Full curve</option></select></label></div>
 </div>
 <aside><div class="row"><span class="cap">Models</span><div><button id="all" class="link">All</button><button id="clear" class="link">Clear</button></div></div>
-<div class="sub" id="at"></div><div id="models"></div><small>Click to toggle. Double-click to isolate.</small></aside></div>
-<div id="foot"></div>
+<div class="sub" id="at"></div><div id="models"></div></aside></div>
 </div>
-<div id="hint" class="sub">Offline snapshot · Run bulk_plot again to refresh. Shading shows variation across training seeds.</div>
 </main>
 <script>
 const data=__DATA__;
@@ -373,12 +371,21 @@ const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
 const sd=a=>{const m=avg(a);return a.length<2?0:Math.sqrt(a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1))};
 const metrics=["Exploitability","Payoff vs random","Policy entropy · nats","KL after update · nats","KL to magnet · nats"];
 const notes=["Lower is better · Best-response advantage","Higher is better · Expected payoff across both seats","Higher means more varied action probabilities","Higher means larger changes from the rollout policy","Higher means greater divergence from each model’s own reference"];
+function setStrengths(){
+  const keys=Object.keys(data.games[$("game").value]);
+  const alphas=sweep.filter(a=>keys.includes("mmd_uniform@"+a));
+  for(const id of ["strength","compare"]){
+    const value=$(id).value;
+    $(id).replaceChildren(...alphas.map(a=>new Option(a,a)));
+    $(id).value=alphas.includes(Number(value))?value:id==="strength"?"0.01":"0.05"
+  }
+  if($("compare").value===$("strength").value)
+    $("compare").value=$("strength").value==="0.05"?"0.01":"0.05"
+}
 if(sweep){
-  document.querySelector("h1").textContent="Experiment 05 · Magnet strength";
-  $("game").replaceChildren(...Object.keys(data.games).map(g=>new Option(g==="goofspiel"?"Goofspiel":"Leduc Poker",g)));
-  $("strength").replaceChildren(...sweep.map(a=>new Option(a,a)));
+  document.querySelector("h1").textContent="Experiments 04 and 05 · Magnet strength";
   $("strength").parentElement.insertAdjacentHTML("afterend",'<label class="field" id="pair"><span>Compare with α</span><select id="compare"></select></label>');
-  $("compare").replaceChildren(...sweep.map(a=>new Option(a,a)));
+  setStrengths();
   $("compare").onchange=refresh;
   $("views").insertAdjacentHTML("beforeend","<button>Strength sweep</button>");
 }
@@ -403,7 +410,8 @@ function reset(){
   }
   refresh()
 }
-for(const id of ["game","metric","seed","period","strength"])$(id).onchange=refresh;
+$("game").onchange=()=>{if(sweep)setStrengths();refresh()};
+for(const id of ["metric","seed","period","strength"])$(id).onchange=refresh;
 $("traces").onchange=$("band").onchange=draw;
 $("reset").onclick=reset;
 $("zoom").onclick=refresh;
@@ -424,7 +432,7 @@ function sweepData(source,field,col,pool){
  const read=(k,a)=>source[active(k)?k+"@"+a:k]||{};
  const ready=rows=>rows?.at(-1)?.[0]===data.target&&rows.at(-1)[col]!=null;
  const magnets=Object.keys(colors).filter(k=>active(k)&&selected.has(k));
- const strengths=sweep.filter(a=>pool.some(s=>magnets.every(k=>ready(read(k,a)[s]?.[field]))));
+ const strengths=sweep.filter(a=>source["mmd_uniform@"+a]&&pool.some(s=>magnets.every(k=>ready(read(k,a)[s]?.[field]))));
  for(const k of Object.keys(colors)){
    if(view!==3){
      runs[k]=read(k,active(k)?Number($("strength").value):0);
@@ -472,7 +480,6 @@ function draw(){
  $("export").disabled=true;
  $("summary").textContent="";
  $("at").textContent="Available seeds";
- $("foot").textContent="";
  const values={};
  for(const k of keys){
    const b=document.createElement("button"), visible=shown.includes(k);
@@ -517,10 +524,8 @@ function draw(){
  const first=sweep?$("strength").value:"0.01", second=sweep?$("compare").value:"0.05";
  $("summary").textContent=summary;
  $("summary").title=seeds.join(", ");
- $("foot").textContent=(view===0?"Drag across the curve to zoom. Hover for exact means. ":view===1?"Dots show individual seeds. The large marker is their mean and whiskers show ±1 SD. ":view===3?"Completed runs only. Showing "+xs.length+" of "+sweep.length+" strengths with shared data. PPO and no magnet are fixed baselines. ":"Paired change = α "+second+" minus α "+first+" for each seed. "+(metric===0?"Negative favors "+second+". ":metric===1?"Positive favors "+second+". ":"Zero means unchanged. "))+
- (view?"Each seed uses the "+$("period").value.toLowerCase()+" of shared observations. ":"")+
- (field==="kl"?"KL values average blocks of 20 updates. ":"")+
- (view!==3&&end<data.target?"Partial data. ":"")+"Seeds "+seeds.join(", ")+".";
+ if(field==="kl")$("note").textContent+=" · 20-update blocks";
+ if(view!==3&&end<data.target)$("summary").textContent+=" · Partial";
  const W=Math.max(640,Math.round($("chart").clientWidth)), H=480, left=view===1||view===2?155:78, right=W-(view===1||view===2?90:38), top=25, bottom=H-52;
  const sx=(x,a,b)=>left+(right-left)*(x-a)/(b-a||1);
  const text=(x,y,t,anchor="middle",fill="#536983",size=12,weight=500)=>
