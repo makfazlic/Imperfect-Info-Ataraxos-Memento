@@ -60,3 +60,23 @@ def test_uniform_matches_entropy_without_behavior_penalty():
     ppo.update(buffer)
     mmd.update(buffer)
     torch.testing.assert_close(model.state_dict(), mmd.model.state_dict())
+
+
+def test_strength_sweep(tmp_path, monkeypatch):
+    from ataraxos import bulk_run_strength as sweep
+
+    monkeypatch.setattr(sweep, "OUTPUT", tmp_path)
+    with patch.object(bulk_run, "train_game") as train:
+        sweep.main()
+    actual = set()
+    for call in train.call_args_list:
+        game, variant, seed = call.args
+        assert call.kwargs["root"] == tmp_path
+        assert variant not in bulk_run.EXPERIMENTS
+        algorithm, opts = call.kwargs["variants"][variant]
+        assert algorithm == "mmd" and opts["behavior-kl-coef"] == 0.1
+        actual.add((game, seed, opts["magnet"], opts["magnet-coef"]))
+    assert actual == {(game, seed, magnet, alpha)
+                      for game in ("goofspiel", "leduc_poker") for seed in bulk_run.SEEDS
+                      for magnet in bulk_run.MAGNETS for alpha in (0.001, 0.1, 0.2)}
+    assert len(actual) == train.call_count == 252

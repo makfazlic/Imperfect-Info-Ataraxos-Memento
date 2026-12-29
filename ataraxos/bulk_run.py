@@ -72,10 +72,10 @@ def check_files():
         raise SystemExit("\n".join(errors))
 
 
-def train_game(game, variant, seed):
-    directory = OUTPUT / ("yugioh_10000" if game == "yugioh" else game)
+def train_game(game, variant, seed, *, root=None, variants=None):
+    directory = (root or OUTPUT) / ("yugioh_10000" if game == "yugioh" else game)
     run = directory / variant / str(seed)
-    algorithm, coefficients = EXPERIMENTS[variant]
+    algorithm, coefficients = (variants or EXPERIMENTS)[variant]
 
     if game == "yugioh":
         config = {**YUGIOH_CONFIG, **coefficients}
@@ -127,8 +127,12 @@ def run_jobs():
     if INCLUDE_YUGIOH:
         jobs.extend(product(("yugioh",), YUGIOH_VARIANTS, SEEDS))
     jobs.extend((game, variant, seed) for seed, game, variant in product(SEEDS, GAMES, EXPERIMENTS))
+    execute(jobs, train_game)
+
+
+def execute(jobs, train):
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {pool.submit(train_game, *job): job for job in jobs}
+        futures = {pool.submit(train, *job): job for job in jobs}
         failed = []
         for future in as_completed(futures):
             if future.exception():
@@ -138,15 +142,21 @@ def run_jobs():
             raise SystemExit(f"Failed runs: {failed}")
 
 
-def main():
+def main(*, root=None, jobs=None, variants=None):
+    from functools import partial
+
+    root = root or OUTPUT
     check_files()
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    with (OUTPUT / ".bulk.lock").open("a") as lock:
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".bulk.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit(f"Bulk training already running in {OUTPUT}") from None
-        run_jobs()
+            raise SystemExit(f"Bulk training already running in {root}") from None
+        if jobs is None:
+            run_jobs()
+        else:
+            execute(jobs, partial(train_game, root=root, variants=variants))
     print("All training experiments completed.")
 
 
