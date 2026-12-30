@@ -362,11 +362,13 @@ const data=__DATA__;
 const $=id=>document.getElementById(id), fmt=x=>x.toLocaleString("en-US"), num=x=>Number(x.toPrecision(4)).toString();
 const colors={ppo:"#2462cc",mmd_none:"#536176",mmd_uniform:"#00866c",mmd_initial:"#c27104",mmd_ema:"#8545ce",mmd_lagged:"#c43063",mmd_arithmetic:"#009cb6",mmd_geometric:"#ab4f2c"};
 const names=["PPO","No magnet","Uniform","Initial","EMA","Lagged","Arithmetic","Geometric"];
-const base=k=>k.replace("_005",""), strong=k=>k.endsWith("_005"), color=k=>colors[base(k)];
+const curveColors={"0.001":"#2462cc","0.01":"#00866c","0.05":"#ce7400","0.1":"#cc3047","0.2":"#8545ce",ppo:"#263549",mmd_none:"#788698"};
+const dashed=k=>view===4?!active(k):strong(k);
+const base=k=>k.replace("_005",""), strong=k=>k.endsWith("_005"), color=k=>view===4?curveColors[k]:colors[base(k)];
 const active=k=>!["ppo","mmd_none"].includes(k);
 const name=k=>names[Object.keys(colors).indexOf(base(k))];
 const sweep=data.strengths;
-const label=k=>name(k)+(active(k)&&view!==3?" "+(sweep?(strong(k)?$("compare").value:$("strength").value):(strong(k)?".05":".01")):"");
+const label=k=>view===4&&active(k)?"α = "+k:name(k)+(active(k)&&view!==3?" "+(sweep?(strong(k)?$("compare").value:$("strength").value):(strong(k)?".05":".01")):"");
 const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
 const sd=a=>{const m=avg(a);return a.length<2?0:Math.sqrt(a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1))};
 const metrics=["Exploitability","Payoff vs random","Policy entropy · nats","KL after update · nats","KL to magnet · nats"];
@@ -387,8 +389,13 @@ if(sweep){
   $("strength").parentElement.insertAdjacentHTML("afterend",'<label class="field" id="pair"><span>Compare with α</span><select id="compare"></select></label>');
   setStrengths();
   $("compare").onchange=refresh;
-  $("views").insertAdjacentHTML("beforeend","<button>Strength sweep</button>");
+  $("views").insertAdjacentHTML("beforeend","<button>Strength sweep</button><button>Strength curves</button>");
+  $("strength").parentElement.insertAdjacentHTML("afterend",'<label class="field" id="magnetField"><span>Magnet</span><select id="magnet"></select></label>');
+  for(const k of Object.keys(colors).filter(active))$("magnet").add(new Option(name(k),k));
+  $("magnet").onchange=refresh;
 }
+const curves=new Set(Object.keys(curveColors));
+const selection=()=>view===4?curves:selected;
 let view=sweep?3:0, selected=new Set(), range=null, download="";
 $("status").textContent=fmt(data.complete)+" / "+fmt(data.total)+" runs complete";
 $("stamp").textContent=fmt(data.target)+" games per run · "+data.updated;
@@ -401,6 +408,8 @@ function reset(){
   $("band").checked=$("traces").checked=false;
   selected=new Set(["ppo","mmd_none","mmd_uniform","mmd_ema","mmd_arithmetic","mmd_geometric"]);
   if(sweep){
+    $("magnet").selectedIndex=0;
+    Object.keys(curveColors).forEach(k=>curves.add(k));
     $("metric").selectedIndex=0;
     $("strength").value="0.01";
     $("compare").value="0.05";
@@ -415,8 +424,8 @@ for(const id of ["metric","seed","period","strength"])$(id).onchange=refresh;
 $("traces").onchange=$("band").onchange=draw;
 $("reset").onclick=reset;
 $("zoom").onclick=refresh;
-$("all").onclick=()=>{selected=new Set(Object.keys(colors));refresh()};
-$("clear").onclick=()=>{selected.clear();refresh()};
+$("all").onclick=()=>{Object.keys(view===4?curveColors:colors).forEach(k=>selection().add(k));refresh()};
+$("clear").onclick=()=>{selection().clear();refresh()};
 [...$("views").children].forEach((b,i)=>b.onclick=()=>{
   view=i;for(const el of $("views").children)el.classList.toggle("on",el===b);
   refresh()
@@ -424,12 +433,17 @@ $("clear").onclick=()=>{selected.clear();refresh()};
 $("export").onclick=()=>{
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([download],{type:"image/svg+xml"}));
-  a.download=[$("game").value,$("metric").selectedIndex,view,view===3?"sweep":$("strength").value,view===2&&sweep?$("compare").value:""].filter(v=>v!=="").join("_")+".svg";
+  a.download=[$("game").value,$("metric").selectedIndex,view,view===4?$("magnet").value:view===3?"sweep":$("strength").value,view===2&&sweep?$("compare").value:""].filter(v=>v!=="").join("_")+".svg";
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 };
 function sweepData(source,field,col,pool){
  const runs={};
  const read=(k,a)=>source[active(k)?k+"@"+a:k]||{};
+ if(view===4){
+   const magnet=$("magnet").value;
+   for(const a of sweep)if(source[magnet+"@"+a])runs[a]=read(magnet,a);
+   return {...runs,ppo:source.ppo,mmd_none:source.mmd_none}
+ }
  const ready=rows=>rows?.at(-1)?.[0]===data.target&&rows.at(-1)[col]!=null;
  const magnets=Object.keys(colors).filter(k=>active(k)&&selected.has(k));
  const strengths=sweep.filter(a=>source["mmd_uniform@"+a]&&pool.some(s=>magnets.every(k=>ready(read(k,a)[s]?.[field]))));
@@ -465,17 +479,21 @@ function draw(){
  const keys=Object.keys(runs).filter(k=>active(k)?
     sweep||strength==="Both"||strong(k)===(strength==="0.05"):view!==2&&metric!==4);
  const available=keys.filter(k=>pool.some(s=>has(k,s)));
- let shown=available.filter(k=>selected.has(base(k)));
+ let shown=available.filter(k=>selection().has(base(k)));
  if(view===2)shown=shown.filter(k=>shown.includes(strong(k)?base(k):k+"_005"));
  const seeds=pool.filter(s=>shown.every(k=>has(k,s)));
  const title=metric===1?(game==="leduc_poker"?"Chips vs random":"Reward vs random"):metrics[metric];
  $("metric").options[1].textContent=game==="leduc_poker"?"Chips vs random":"Reward vs random";
- $("title").textContent=view===2?"Effect of changing α · "+title:title;
+ $("title").textContent=view===4?name($("magnet").value)+" · "+title:view===2?"Effect of changing α · "+title:title;
  $("note").textContent=notes[metric];
  $("options").style.display=view===1||view===2?"none":"flex";
- $("windowLabel").style.display=view?"flex":"none";
+ $("windowLabel").style.display=view&&view!==4?"flex":"none";
  $("strength").disabled=sweep?view===3:view===2;
- if(sweep)$("pair").style.display=view===2?"grid":"none";
+ if(sweep){
+   $("pair").style.display=view===2?"grid":"none";
+   $("strength").parentElement.style.display=view===4?"none":"grid";
+   $("magnetField").style.display=view===4?"grid":"none"
+ }
  $("models").replaceChildren();
  $("export").disabled=true;
  $("summary").textContent="";
@@ -485,14 +503,14 @@ function draw(){
    const b=document.createElement("button"), visible=shown.includes(k);
    b.className="item"+(visible?"":" off");
    b.disabled=view!==3&&!available.includes(k);
-   b.title=b.disabled?"No data yet":name(k)+" · Double-click to isolate";
-   b.innerHTML='<i style="border-color:'+color(k)+';border-top-style:'+(strong(k)?"dashed":"solid")+'"></i>'+label(k)+'<b></b>';
+   b.title=b.disabled?"No data yet":label(k)+" · Double-click to isolate";
+   b.innerHTML='<i style="border-color:'+color(k)+';border-top-style:'+(dashed(k)?"dashed":"solid")+'"></i>'+label(k)+'<b></b>';
    values[k]=b.lastChild;
    values[k].textContent=pool.filter(s=>has(k,s)).length+"/"+pool.length;
    b.onclick=e=>{
-     const id=base(k);
-     if(e.detail===2)selected=new Set([id]);
-     else if(selected.has(id))selected.delete(id);else selected.add(id);
+     const id=base(k), group=selection();
+     if(e.detail===2){group.clear();group.add(id)}
+     else if(group.has(id))group.delete(id);else group.add(id);
      refresh()
    };
    $("models").append(b)
@@ -533,7 +551,7 @@ function draw(){
  const line=(a,b,c,d,stroke="#e2e9f1",width=1)=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+stroke+'" stroke-width="'+width+'"/>';
  const dot=(x,y,r,c,opacity=1,t="")=>'<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+c+'" opacity="'+opacity+'"><title>'+t+'</title></circle>';
  let svg="",hover=null;
- if(view===0||view===3){
+ if(view===0||view===3||view===4){
    const axis=view===3?xs.map(Math.log10):xs;
    const caption=i=>view===3?"α = "+xs[i]:fmt(xs[i])+" games";
    let [lo,hi]=range||[0,xs.length-1];
@@ -562,7 +580,7 @@ function draw(){
      if(traces)for(const l of m.lines)svg+='<polyline fill="none" stroke="'+c+'" opacity=".22" points="'+points(ix,i=>l[i])+'"/>'
    }
    for(const m of models){
-     svg+='<polyline fill="none" stroke="'+color(m.k)+'" stroke-width="2.4" stroke-linejoin="round" '+(strong(m.k)?'stroke-dasharray="7 5"':'')+' points="'+points(ix,i=>m.means[i])+'"/>';
+     svg+='<polyline fill="none" stroke="'+color(m.k)+'" stroke-width="2.4" stroke-linejoin="round" '+(dashed(m.k)?'stroke-dasharray="7 5"':'')+' points="'+points(ix,i=>m.means[i])+'"/>';
      for(const i of view===3?ix:[hi])svg+=dot(X(i),Y(m.means[i]),3.5,color(m.k))
    }
    const nearest=x=>ix.reduce((a,b)=>Math.abs(X(a)-x)<Math.abs(X(b)-x)?a:b);
@@ -626,9 +644,9 @@ function draw(){
  $("chart").innerHTML=open+'viewBox="0 0 '+W+' '+H+'" style="min-width:640px">'+svg+'<g id="guide"></g></svg><div hidden id="tip"></div>';
  if(hover)hover($("chart").firstChild);
  let legend="";
- models.forEach((m,i)=>legend+=text(18+(i%4)*(W/4),H+95+Math.floor(i/4)*23,label(m.k)+(strong(m.k)?" (dashed)":""),"start",color(m.k),12,650));
+ models.forEach((m,i)=>legend+=text(18+(i%4)*(W/4),H+95+Math.floor(i/4)*23,label(m.k)+(dashed(m.k)?" (dashed)":""),"start",color(m.k),12,650));
  download=open+'width="'+W+'" height="'+(H+200)+'"><rect width="100%" height="100%" fill="white"/>'+
- text(18,25,gameName+" · "+$("title").textContent,"start","#142942",18,700)+text(18,48,summary+" · "+(view?$("period").value:"Learning curves"),"start")+
+ text(18,25,gameName+" · "+$("title").textContent,"start","#142942",18,700)+text(18,48,summary+" · "+(view===4?"Strength curves":view?$("period").value:"Learning curves"),"start")+
  '<g transform="translate(0 65)">'+svg+'</g>'+legend+'</svg>';
  $("export").disabled=false
 }
